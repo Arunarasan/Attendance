@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { blobUrl, fmtDateTime, fmtTime, get, post } from '../lib/api'
+import { blobUrl, fmtDateTime, fmtTime, get, post, today } from '../lib/api'
 import { IAlert, IArrowR, ICal, ICheckCircle, IClock, IFace, IPin, IX } from '../components/icons'
 import './leaveHolidays.css'
 import './attendanceAdmin.css'
@@ -31,7 +31,16 @@ export function Approvals() {
     } catch (e: any) { setBad(e.message) }
   }
   const all = data ?? []
-  const allOn = all.length > 0 && sel.length === all.length
+  // A past day with no check-out cannot be approved as it is: HR gives the check-out time first.
+  const noOut = (s: any) => !s.clockOut && s.workDate < today()
+  const ready = all.filter(s => !noOut(s))
+  const allOn = ready.length > 0 && sel.length === ready.length
+  const [outAt, setOutAt] = useState<Record<number, string>>({})
+  const closeAndApprove = async (s: any) => {
+    setMsg(''); setBad('')
+    if (!outAt[s.id]) { setBad(`Enter the check-out time for ${s.employeeName}`); return }
+    try { await post('/api/hr/attendance/corrections/apply-session', { sessionId: s.id, checkIn: s.clockIn, checkOut: `${s.workDate}T${outAt[s.id]}:00` }); reload() } catch (e: any) { setBad(e.message) }
+  }
   return (<>
     <div className="lh-stats">
       <div className="lh-stat y"><span><IAlert size={26} /></span><b>{all.length}</b><small>Punches waiting for approval</small></div>
@@ -40,7 +49,7 @@ export function Approvals() {
 
     <section className="lh-sec">
       <div className="lh-sec-h"><div><h3>To approve</h3><p>Punches flagged for a check, such as a wrong location or network. Approve the ones that look right.</p></div>
-        {all.length > 0 && <button className="lh-add" onClick={() => setSel(allOn ? [] : all.map(s => s.id))}>{allOn ? 'Clear selection' : 'Select all'}</button>}</div>
+        {ready.length > 0 && <button className="lh-add" onClick={() => setSel(allOn ? [] : ready.map(s => s.id))}>{allOn ? 'Clear selection' : 'Select all'}</button>}</div>
       {(err || bad) && <div className="err">{err || bad}</div>}{msg && <div className="msg">{msg}</div>}
       {data && all.length === 0 && <div className="lh-empty"><ICheckCircle size={34} /><b>All caught up</b><small>Nothing is waiting. Flagged punches appear here.</small></div>}
       <div className="lh-reqs">
@@ -48,7 +57,7 @@ export function Approvals() {
           const on = sel.includes(s.id)
           return (
             <div key={s.id} className={`lh-req ap-req${on ? ' sel' : ''}`}>
-              <label className="ap-check"><input type="checkbox" checked={on} onChange={e => setSel(e.target.checked ? [...sel, s.id] : sel.filter(x => x !== s.id))} aria-label={`Select ${s.employeeName}`} /><i /></label>
+              <label className="ap-check"><input type="checkbox" checked={on} disabled={noOut(s)} onChange={e => setSel(e.target.checked ? [...sel, s.id] : sel.filter(x => x !== s.id))} aria-label={`Select ${s.employeeName}`} /><i /></label>
               <span className="lh-av">{initials(s.employeeName)}</span>
               <div className="lh-req-m">
                 <b>{s.employeeName}</b><small>{s.employeeCode}</small>
@@ -56,11 +65,12 @@ export function Approvals() {
                 <div className="lh-req-d"><IClock size={16} />{fmtTime(s.clockIn)} <IArrowR size={14} /> {s.clockOut ? fmtTime(s.clockOut) : 'open'}
                   <span className="lh-chip">{s.source}</span></div>
                 <div className="ap-flag"><IAlert size={16} /><span>{(s.flagReason ?? '').split('; ').filter(Boolean).map((r: string) => <i key={r} className="ap-chip">{r}</i>)}</span>{s.distanceMeters != null && <em><IPin size={13} />{Math.round(s.distanceMeters)} m from office</em>}</div>
+                {noOut(s) && <label className="ap-out">Check-out time<input type="time" value={outAt[s.id] ?? ''} onChange={e => setOutAt({ ...outAt, [s.id]: e.target.value })} /></label>}
                 {s.employeeNote && <div className="ap-reason"><b>Employee's reason:</b> {s.employeeNote}</div>}
                 {(s.hasPhotoIn || s.hasPhotoOut) && <div className="ap-frames">{s.hasPhotoIn && <PunchPhoto id={s.id} kind="IN" label="Check-in photo" />}{s.hasPhotoOut && <PunchPhoto id={s.id} kind="OUT" label="Check-out photo" />}</div>}
               </div>
               <div className="lh-req-a">
-                <button className="lh-ok" onClick={() => act(s.id, 'approve')}><ICheckCircle size={18} />Approve</button>
+                <button className="lh-ok" onClick={() => noOut(s) ? closeAndApprove(s) : act(s.id, 'approve')}><ICheckCircle size={18} />{noOut(s) ? 'Set time & approve' : 'Approve'}</button>
                 <button className="lh-no" onClick={() => act(s.id, 'reject')}><IX size={18} />Reject</button>
               </div>
             </div>)

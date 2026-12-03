@@ -211,3 +211,4 @@
 .pcs-send { background: #FBF9F1; color: #B45309; border-color: #E87516 !important; }
 .pcs-cancel { background: transparent; color: #5f7a63; }
 .pcs-actions button:disabled { opacity: .6; cursor: default; }
+.pm-seg button:disabled { opacity: .4; cursor: not-allowed; }

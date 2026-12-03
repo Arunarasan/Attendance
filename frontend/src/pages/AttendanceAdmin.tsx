@@ -16,6 +16,8 @@ const initials = (name: string) => (name ?? '?').split(' ').map(w => w[0]).slice
 const shift = (d: string, n: number) => { const x = new Date(d + 'T00:00'); x.setDate(x.getDate() + n); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}` }
 
 type Row = { employeeId: number; employeeName: string; employeeCode: string; checkIn: string | null; checkOut: string | null; workedMinutes: number | null; overtimeMinutes: number | null; leaveType: string | null; holiday: string | null }
+type Sess = { id: number; employeeId: number; clockIn: string; clockOut: string | null; breakMinutes: number; approvalStatus: string; source: string; flagReason: string | null }
+const sessMins = (s: Sess) => s.clockOut ? Math.max(0, Math.round((Date.parse(s.clockOut) - Date.parse(s.clockIn)) / 60000) - s.breakMinutes) : null
 type Status = 'present' | 'open' | 'leave' | 'holiday' | 'absent'
 const statusOf = (r: Row, isToday: boolean): Status =>
   r.checkIn ? (r.checkOut ? 'present' : isToday ? 'present' : 'open') : r.leaveType ? 'leave' : r.holiday ? 'holiday' : 'absent'
@@ -24,6 +26,7 @@ const LABEL: Record<Status, string> = { present: 'Present', open: 'No check-out'
 export function Register() {
   const [date, setDate] = useState(today())
   const { data, reload } = useLoad<Row[]>(`/api/hr/attendance/register?date=${date}`)
+  const sessions = useLoad<Sess[]>(`/api/hr/attendance/sessions?date=${date}`)
   const emps = useLoad<any[]>('/api/hr/employees').data
   const [q, setQ] = useState('')
   const [filter, setFilter] = useState<'all' | Status>('all')
@@ -43,7 +46,7 @@ export function Register() {
     e.preventDefault(); setErr(''); setMsg('')
     try {
       await post('/api/hr/attendance/corrections/apply', { employeeId: Number(fix.employeeId), date: fix.date, checkIn: `${fix.date}T${fix.inT}:00`, checkOut: `${fix.date}T${fix.outT}:00` })
-      setMsg('Time fixed and approved'); reload()
+      setMsg('Time fixed and approved'); reload(); sessions.reload()
     } catch (e: any) { setErr(e.message) }
   }
   const startFix = (r: Row) => {
@@ -66,7 +69,7 @@ export function Register() {
 
     {open && <form ref={panel} className="lh-card lh-form" onSubmit={submit}>
       <h3 style={{ margin: '0 0 2px' }}>Fix a time</h3>
-      <p className="muted" style={{ margin: '0 0 8px', fontSize: 13 }}>Sets the first session of that day, or creates one for a fully missed day. It is approved immediately. Use it to close an open past session.</p>
+      <p className="muted" style={{ margin: '0 0 8px', fontSize: 13 }}>Sets that day’s check-in and check-out, or creates them for a fully missed day. Breaks between sessions stay unpaid. It is approved immediately.</p>
       <div className="grid">
         <div><label htmlFor="attendan-f1">Employee</label><select id="attendan-f1" value={fix.employeeId} onChange={e => setFix({ ...fix, employeeId: e.target.value })} required><option value="">Choose…</option>{emps?.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}</select></div>
         <div><label htmlFor="attendan-f2">Date</label><input id="attendan-f2" type="date" value={fix.date} onChange={e => setFix({ ...fix, date: e.target.value })} required /></div>
@@ -88,6 +91,7 @@ export function Register() {
       <div className="at-search"><ISearch size={18} /><input aria-label="Search employees" placeholder="Search employee name or ID" value={q} onChange={e => setQ(e.target.value)} />
         {filter !== 'all' && <button onClick={() => setFilter('all')}>Clear filter: {LABEL[filter]} ×</button>}</div>
       {data && shown.length === 0 && <div className="lh-empty"><IUsers size={34} /><b>No one to show</b><small>Try a different day, filter or search.</small></div>}
+      {sessions.err && <div className="err">{sessions.err}</div>}
       <div className="at-list">
         {shown.map(({ r, s }) => (
           <div key={r.employeeId} className={`at-row ${s}`}>
@@ -100,6 +104,16 @@ export function Register() {
             <div className="at-hours">{r.checkIn ? <><b>{fmtHours(r.workedMinutes)}</b>{(r.overtimeMinutes ?? 0) > 0 && <small>OT {fmtHours(r.overtimeMinutes)}</small>}</> : null}</div>
             <span className={`at-badge ${s}`}>{LABEL[s]}</span>
             <button className="at-fix" onClick={() => startFix(r)} aria-label={`Fix time for ${r.employeeName}`}><IEdit size={16} /></button>
+            {sessions.data?.some(x => x.employeeId === r.employeeId) && <ul className="at-sess" aria-label={`Sessions of ${r.employeeName}`}>
+              {sessions.data.filter(x => x.employeeId === r.employeeId).map((x, i) => (
+                <li key={x.id} className={x.approvalStatus.toLowerCase()}>
+                  <em>Session {i + 1}</em>
+                  <span>{fmtTime(x.clockIn)} – {x.clockOut ? fmtTime(x.clockOut) : 'no check-out'}</span>
+                  <b>{sessMins(x) == null ? '—' : fmtHours(sessMins(x)!)}</b>
+                  <i title={x.flagReason ?? ''}>{x.approvalStatus.toLowerCase()}</i>
+                  {x.flagReason && x.approvalStatus !== 'APPROVED' && <small>{x.flagReason}</small>}
+                </li>))}
+            </ul>}
           </div>))}
       </div>
     </section>
@@ -128,7 +142,7 @@ export function Corrections() {
               <div className="at-cmp">
                 <div><small>Original</small><b>{fmtTime(c.originalIn)} – {fmtTime(c.originalOut)}</b></div>
                 <IArrowR size={18} />
-                <div className="new"><small>Requested</small><b>{fmtTime(c.requestedIn)} – {fmtTime(c.requestedOut)}</b></div>
+                <div className="new"><small>{c.requestedIn && c.requestedOut ? 'Requested' : c.requestedIn ? 'Requested check-in only' : 'Requested check-out only'}</small><b>{c.requestedIn && c.requestedOut ? `${fmtTime(c.requestedIn)} – ${fmtTime(c.requestedOut)}` : fmtTime(c.requestedIn ?? c.requestedOut)}</b></div>
               </div>
               {c.reason && <q>{c.reason}</q>}
             </div>

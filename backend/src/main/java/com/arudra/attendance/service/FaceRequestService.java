@@ -107,8 +107,8 @@ public class FaceRequestService {
         Req r = load(id);
         if (!"PENDING".equals(r.status())) throw ApiException.conflict("Already decided");
         time.lockEmployee(r.employeeId());
-        M.Session open = time.openSession(r.employeeId());
         LocalDateTime at = r.requestedAt();
+        M.Session open = time.openSession(r.employeeId(), at.toLocalDate());   // the day the request was made
         if ("IN".equals(r.action())) {
             if (open != null) throw ApiException.conflict("They are already clocked in. Reject this request, or fix the existing session.");
             db.sql("""

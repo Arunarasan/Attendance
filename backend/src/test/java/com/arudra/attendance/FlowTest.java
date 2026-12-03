@@ -75,6 +75,8 @@ class FlowTest {
         String today = LocalDate.now().toString();
         JsonNode reg = call(HttpMethod.GET, "/api/hr/attendance/register?date=" + today, admin, null, 200);
         assertEquals(0, reg.get(1).path("workedMinutes").asInt());
+        assertEquals(sid, call(HttpMethod.GET, "/api/hr/attendance/sessions?date=" + today, admin, null, 200).get(0).get("id").asLong());
+        call(HttpMethod.GET, "/api/hr/attendance/sessions?date=" + today, empToken, null, 403);
         call(HttpMethod.POST, "/api/hr/attendance/sessions/" + sid + "/approve", admin, null, 200);
         assertEquals(0, call(HttpMethod.GET, "/api/hr/attendance/pending", admin, null, 200).size());
     }

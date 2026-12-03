@@ -35,3 +35,5 @@
 .ap-frame figcaption { margin-top: 4px; font-size: 11px; color: var(--muted); text-align: center; }
 .ap-zoom { position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center; background: rgba(8, 47, 27, .75); cursor: zoom-out; padding: 20px; }
 .ap-zoom img { max-width: min(560px, 100%); max-height: 90vh; border-radius: 20px; transform: scaleX(-1); box-shadow: 0 20px 60px rgba(0, 0, 0, .4); }
+.ap-out { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; }
+.ap-out input { width: auto; margin: 0; }

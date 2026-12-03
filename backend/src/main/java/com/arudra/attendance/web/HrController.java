@@ -200,6 +200,9 @@ public class HrController {
     @GetMapping("/attendance/register")
     public List<M.RegisterRow> register(@RequestParam LocalDate date) { return employees.register(date); }
 
+    @GetMapping("/attendance/sessions")
+    public List<M.Session> sessionsOn(@RequestParam LocalDate date) { return time.sessionsOn(date); }
+
     // corrections
     /** Monthly register: every active employee, or one employee (any status) when employeeId is given. */
     @GetMapping("/attendance/report")

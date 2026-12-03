@@ -45,3 +45,10 @@
   .at-times { grid-area: times; } .at-hours { grid-area: hours; text-align: right; }
 }
 @media (max-width: 420px) { .at-date label b { font-size: 13px; } .at-date label { padding: 0 10px; } }
+.at-sess { grid-column: 1 / -1; list-style: none; margin: 0; padding: 6px 0 0; border-top: 1px dashed var(--line); display: grid; gap: 4px; font-size: 13px; }
+.at-sess li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+.at-sess em { font-style: normal; color: #5f7a63; min-width: 70px; } .at-sess b { min-width: 56px; }
+.at-sess i { font-style: normal; font-size: 12px; padding: 1px 10px; border-radius: 99px; background: var(--ok-bg); color: var(--ok); }
+.at-sess li.pending i { background: var(--warn-bg); color: var(--warn); } .at-sess li.rejected i { background: var(--bad-bg); color: var(--bad); }
+.at-sess li.rejected span, .at-sess li.rejected b { text-decoration: line-through; }
+.at-sess small { color: #5f7a63; }

@@ -22,15 +22,24 @@ public class CorrectionService {
 
     @Transactional
     public void request(long employeeId, LocalDate date, LocalDateTime in, LocalDateTime out, String reason) {
-        if (in == null || out == null || !out.isAfter(in)) throw ApiException.bad("Check-out must be after check-in");
+        if (in == null && out == null) throw ApiException.bad("Give a check-in or a check-out time");
+        if (in != null && out != null) time.validate(in, out);
         if (reason == null || reason.isBlank()) throw ApiException.bad("Reason is required");
-        if (date.isAfter(time.now().toLocalDate())) throw ApiException.bad("Cannot correct a future date");
-        List<M.Session> existing = time.sessionsFor(employeeId, date, date);
-        M.Session first = existing.stream().filter(s -> !"REJECTED".equals(s.approvalStatus())).findFirst().orElse(null);
+        time.lockEmployee(employeeId);
+        if (in == null || out == null) time.correctionTarget(employeeId, date, in, out);
+        else if (date == null || !in.toLocalDate().equals(date)) throw ApiException.bad("Check-in must be on the chosen date");
+        int waiting = db.sql("SELECT COUNT(*) FROM attendance_correction_requests WHERE employee_id = ? AND work_date = ? AND status = 'PENDING'")
+                .param(employeeId).param(date).query(Integer.class).single();
+        if (waiting > 0) throw ApiException.conflict("You already have a request waiting for this day");
+        // "Original" is the whole day: first check-in to last check-out (none while a session is still open).
+        List<M.Session> live = time.sessionsFor(employeeId, date, date).stream().filter(s -> !"REJECTED".equals(s.approvalStatus())).toList();
+        LocalDateTime wasIn = live.isEmpty() ? null : live.get(0).clockIn();
+        LocalDateTime wasOut = live.stream().anyMatch(s -> s.clockOut() == null) ? null
+                : live.stream().map(M.Session::clockOut).max(LocalDateTime::compareTo).orElse(null);
         db.sql("""
                 INSERT INTO attendance_correction_requests (employee_id, work_date, original_in, original_out, requested_in, requested_out, reason)
                 VALUES (?,?,?,?,?,?,?)""")
-                .param(employeeId).param(date).param(first == null ? null : first.clockIn()).param(first == null ? null : first.clockOut())
+                .param(employeeId).param(date).param(wasIn).param(wasOut)
                 .param(in).param(out).param(reason.trim()).update();
     }
 
@@ -51,7 +60,7 @@ public class CorrectionService {
     public void approve(long id, long hrId) {
         M.Correction c = load(id);
         if (!"PENDING".equals(c.status())) throw ApiException.conflict("Already decided");
-        time.applyForDate(c.employeeId(), c.workDate(), c.requestedIn(), c.requestedOut(), hrId);
+        time.applyCorrection(c.employeeId(), c.workDate(), c.requestedIn(), c.requestedOut(), hrId);
         db.sql("UPDATE attendance_correction_requests SET status = 'APPROVED', decided_by = ?, decided_at = ? WHERE id = ?")
                 .param(hrId).param(time.now()).param(id).update();
     }

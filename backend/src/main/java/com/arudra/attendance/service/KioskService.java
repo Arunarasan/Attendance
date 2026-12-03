@@ -213,12 +213,12 @@ public class KioskService {
             return new PunchResult("ALREADY_IN", emp.name(), faceDistance, false, "Already checked in, " + emp.name());
         }
         if ("OUT".equals(intent) && open == null) {
+            if (time.openSession(employeeId, now.toLocalDate().minusDays(1)) != null) {
+                return new PunchResult("PAST_OPEN", emp.name(), faceDistance, false, "Yesterday's session is still open. Ask HR.");
+            }
             return new PunchResult("NOT_IN", emp.name(), faceDistance, false, "You have not checked in yet, " + emp.name());
         }
         if (open != null) {
-            if (open.workDate().isBefore(now.toLocalDate())) {
-                return new PunchResult("PAST_OPEN", emp.name(), faceDistance, false, "Yesterday's session is still open. Ask HR.");
-            }
             if (Duration.between(open.clockIn(), now).getSeconds() < general.get().kioskMinGapSeconds()) {
                 return new PunchResult("TOO_SOON", emp.name(), faceDistance, false, "Already punched a moment ago");
             }

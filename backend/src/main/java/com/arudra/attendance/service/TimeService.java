@@ -49,9 +49,14 @@ public class TimeService {
                 .query(M.Session.class).optional().orElseThrow(() -> ApiException.notFound("Session"));
     }
 
+    /** Today's open session. A forgotten check-out on an earlier day does not count: HR fixes it, and today carries on. */
     public M.Session openSession(long employeeId) {
-        return db.sql("SELECT " + SESSION_COLS + " FROM attendance_sessions WHERE employee_id = ? AND clock_out IS NULL AND approval_status <> 'REJECTED' ORDER BY clock_in DESC LIMIT 1")
-                .param(employeeId).query(M.Session.class).optional().orElse(null);
+        return openSession(employeeId, now().toLocalDate());
+    }
+
+    public M.Session openSession(long employeeId, LocalDate date) {
+        return db.sql("SELECT " + SESSION_COLS + " FROM attendance_sessions WHERE employee_id = ? AND work_date = ? AND clock_out IS NULL AND approval_status <> 'REJECTED' ORDER BY clock_in DESC LIMIT 1")
+                .param(employeeId).param(date).query(M.Session.class).optional().orElse(null);
     }
 
     public List<M.Session> sessionsFor(long employeeId, LocalDate from, LocalDate to) {
@@ -59,8 +64,15 @@ public class TimeService {
                 .param(employeeId).param(from).param(to).query(M.Session.class).list();
     }
 
+    /** Every employee's sessions on one date, for the attendance register. */
+    public List<M.Session> sessionsOn(LocalDate date) {
+        return db.sql("SELECT " + SESSION_COLS + " FROM attendance_sessions WHERE work_date = ? ORDER BY employee_id, clock_in")
+                .param(date).query(M.Session.class).list();
+    }
+
+    /** Days with a punch that counts. A day whose punches were all rejected keeps its row but has no check-in. */
     public List<M.Day> days(long employeeId, LocalDate from, LocalDate to) {
-        return db.sql("SELECT employee_id, work_date, check_in, check_out, break_minutes, worked_minutes, overtime_minutes FROM attendance WHERE employee_id = ? AND work_date BETWEEN ? AND ? ORDER BY work_date")
+        return db.sql("SELECT employee_id, work_date, check_in, check_out, break_minutes, worked_minutes, overtime_minutes FROM attendance WHERE employee_id = ? AND work_date BETWEEN ? AND ? AND check_in IS NOT NULL ORDER BY work_date")
                 .param(employeeId).param(from).param(to).query(M.Day.class).list();
     }
 
@@ -212,7 +224,8 @@ public class TimeService {
                 UPDATE attendance_sessions SET clock_out = ?, break_started = NULL, break_minutes = break_minutes + ?,
                   flagged = ?, verified = ?, flag_reason = ?, approval_status = ?, employee_note = ? WHERE id = ?""")
                 .param(t).param(extraBreak).param(flagged).param(!flagged).param(reason)
-                .param(flagged && "APPROVED".equals(open.approvalStatus()) ? "PENDING" : open.approvalStatus())
+                // Only a failed check-out reopens an approval: HR may already have approved a flagged check-in.
+                .param(ev.flagged() && "APPROVED".equals(open.approvalStatus()) ? "PENDING" : open.approvalStatus())
                 .param(join(open.employeeNote(), note)).param(open.id()).update();
         recompute(open.employeeId(), open.workDate());
         return session(open.id());
@@ -236,7 +249,12 @@ public class TimeService {
 
     private M.Session requireOpen(long employeeId) {
         M.Session s = openSession(employeeId);
-        if (s == null) throw ApiException.conflict("Not clocked in");
+        if (s == null) {
+            if (openSession(employeeId, now().toLocalDate().minusDays(1)) != null) {
+                throw ApiException.conflict("A previous day's session is still open. Ask HR to set the check-out time.");
+            }
+            throw ApiException.conflict("Not clocked in");
+        }
         return s;
     }
 
@@ -295,19 +313,22 @@ public class TimeService {
     @Transactional
     public void approve(long sessionId, long hrId) {
         M.Session s = session(sessionId);
-        if (s.clockOut() == null && s.workDate().isBefore(now().toLocalDate())) {
+        if ("PENDING".equals(s.approvalStatus()) && s.clockOut() == null && s.workDate().isBefore(now().toLocalDate())) {
             throw ApiException.conflict("Open past session: set the check-out time first");
         }
-        db.sql("UPDATE attendance_sessions SET approval_status = 'APPROVED', approved_by = ?, approved_at = ? WHERE id = ?")
-                .param(hrId).param(now()).param(sessionId).update();
-        recompute(s.employeeId(), s.workDate());
+        decide(s, "APPROVED", hrId);
     }
 
     @Transactional
     public void reject(long sessionId, long hrId) {
-        M.Session s = session(sessionId);
-        db.sql("UPDATE attendance_sessions SET approval_status = 'REJECTED', approved_by = ?, approved_at = ? WHERE id = ?")
-                .param(hrId).param(now()).param(sessionId).update();
+        decide(session(sessionId), "REJECTED", hrId);
+    }
+
+    /** Only a waiting session can be decided, so a stale screen cannot overturn an earlier decision. */
+    private void decide(M.Session s, String status, long hrId) {
+        int n = db.sql("UPDATE attendance_sessions SET approval_status = ?, approved_by = ?, approved_at = ? WHERE id = ? AND approval_status = 'PENDING'")
+                .param(status).param(hrId).param(now()).param(s.id()).update();
+        if (n == 0) throw ApiException.conflict("Already decided");
         recompute(s.employeeId(), s.workDate());
     }
 
@@ -318,35 +339,112 @@ public class TimeService {
     public M.Session applyToSession(long sessionId, LocalDateTime in, LocalDateTime out, long hrId) {
         validate(in, out);
         M.Session s = session(sessionId);
-        db.sql("""
-                UPDATE attendance_sessions SET clock_in = ?, clock_out = ?, work_date = ?, break_started = NULL,
-                  approval_status = 'APPROVED', approved_by = ?, approved_at = ?, flagged = FALSE, verified = TRUE WHERE id = ?""")
-                .param(in).param(out).param(in.toLocalDate()).param(hrId).param(now()).param(sessionId).update();
+        write(sessionId, in, out, hrId);
         recompute(s.employeeId(), s.workDate());
         recompute(s.employeeId(), in.toLocalDate());
         return session(sessionId);
     }
 
-    /** Fixes the first session of the date, or creates a MANUAL verified session for a fully missed day. */
+    private void write(long sessionId, LocalDateTime in, LocalDateTime out, long hrId) {
+        db.sql("""
+                UPDATE attendance_sessions SET clock_in = ?, clock_out = ?, work_date = ?, break_started = NULL,
+                  approval_status = 'APPROVED', approved_by = ?, approved_at = ?, flagged = FALSE, verified = TRUE WHERE id = ?""")
+                .param(in).param(out).param(in.toLocalDate()).param(hrId).param(now()).param(sessionId).update();
+    }
+
+    /**
+     * Sets the day's check-in and check-out, or creates a MANUAL verified session for a fully missed day.
+     * With several sessions the first one starts at {@code in}, the last one ends at {@code out} and the gaps between
+     * them stay unpaid. Sessions wholly outside the new times are rejected, so no hour is counted twice.
+     */
     @Transactional
     public M.Session applyForDate(long employeeId, LocalDate date, LocalDateTime in, LocalDateTime out, long hrId) {
         validate(in, out);
+        if (date == null || !in.toLocalDate().equals(date)) throw ApiException.bad("Check-in must be on the chosen date");
         employee(employeeId);
-        List<M.Session> existing = sessionsFor(employeeId, date, date);
-        for (M.Session s : existing) {
-            if (!"REJECTED".equals(s.approvalStatus())) return applyToSession(s.id(), in, out, hrId);
+        lockEmployee(employeeId);
+        List<M.Session> live = sessionsFor(employeeId, date, date).stream().filter(s -> !"REJECTED".equals(s.approvalStatus())).toList();
+        if (live.isEmpty()) {
+            var kh = new GeneratedKeyHolder();
+            db.sql("""
+                    INSERT INTO attendance_sessions (employee_id, work_date, clock_in, clock_out, source, verification_method, verified,
+                      flagged, approval_status, approved_by, approved_at)
+                    VALUES (?,?,?,?,'MANUAL','HR',TRUE,FALSE,'APPROVED',?,?)""")
+                    .param(employeeId).param(date).param(in).param(out).param(hrId).param(now()).update(kh, "id");
+            recompute(employeeId, date);
+            return session(kh.getKey().longValue());
         }
-        var kh = new GeneratedKeyHolder();
-        db.sql("""
-                INSERT INTO attendance_sessions (employee_id, work_date, clock_in, clock_out, source, verification_method, verified,
-                  flagged, approval_status, approved_by, approved_at)
-                VALUES (?,?,?,?,'MANUAL','HR',TRUE,FALSE,'APPROVED',?,?)""")
-                .param(employeeId).param(in.toLocalDate()).param(in).param(out).param(hrId).param(now()).update(kh, "id");
-        recompute(employeeId, in.toLocalDate());
-        return session(kh.getKey().longValue());
+        List<M.Session> overlapping = live.stream()
+                .filter(s -> s.clockIn().isBefore(out) && (s.clockOut() == null || s.clockOut().isAfter(in))).toList();
+        List<M.Session> kept = overlapping.isEmpty() ? List.of(live.get(0)) : overlapping;
+        for (M.Session s : live) {
+            if (kept.stream().anyMatch(k -> k.id() == s.id())) continue;
+            db.sql("UPDATE attendance_sessions SET approval_status = 'REJECTED', break_started = NULL, approved_by = ?, approved_at = ? WHERE id = ?")
+                    .param(hrId).param(now()).param(s.id()).update();
+        }
+        for (int i = 0; i < kept.size(); i++) {
+            M.Session s = kept.get(i);
+            boolean last = i == kept.size() - 1;
+            LocalDateTime start = i == 0 ? in : s.clockIn();
+            LocalDateTime end = last ? out : s.clockOut() != null ? s.clockOut() : kept.get(i + 1).clockIn();
+            write(s.id(), start, end, hrId);
+        }
+        recompute(employeeId, date);
+        return session(kept.get(0).id());
     }
 
-    private void validate(LocalDateTime in, LocalDateTime out) {
+    /**
+     * The session a one-sided correction would change: exactly one of {@code in} and {@code out} is given. Returns null
+     * only for a check-in on today with nothing recorded yet. Throws when the correction cannot apply.
+     */
+    M.Session correctionTarget(long employeeId, LocalDate date, LocalDateTime in, LocalDateTime out) {
+        LocalDateTime given = in != null ? in : out;
+        if (date == null || !given.toLocalDate().equals(date)) throw ApiException.bad("The time must be on the chosen date");
+        if (given.isAfter(now().plusMinutes(5))) throw ApiException.bad("Times cannot be in the future");
+        List<M.Session> live = sessionsFor(employeeId, date, date).stream().filter(s -> !"REJECTED".equals(s.approvalStatus())).toList();
+        if (in != null) {
+            if (live.isEmpty()) {
+                if (!date.equals(now().toLocalDate())) throw ApiException.bad("Nothing is recorded on that day: give both check-in and check-out");
+                return null;
+            }
+            M.Session first = live.get(0);
+            if (first.clockOut() != null && !in.isBefore(first.clockOut())) throw ApiException.bad("Check-in must be before check-out");
+            return first;
+        }
+        M.Session open = live.stream().filter(s -> s.clockOut() == null).findFirst()
+                .orElseThrow(() -> ApiException.bad("There is no open check-in on that day"));
+        if (!out.isAfter(open.clockIn())) throw ApiException.bad("Check-out must be after check-in");
+        return open;
+    }
+
+    /** Applies an approved correction request. Either time may be null, meaning "leave that side as it is". */
+    @Transactional
+    public void applyCorrection(long employeeId, LocalDate date, LocalDateTime in, LocalDateTime out, long hrId) {
+        if (in != null && out != null) {
+            applyForDate(employeeId, date, in, out, hrId);
+            return;
+        }
+        lockEmployee(employeeId);
+        M.Session s = correctionTarget(employeeId, date, in, out);
+        if (s == null) {
+            db.sql("""
+                    INSERT INTO attendance_sessions (employee_id, work_date, clock_in, source, verification_method, verified,
+                      flagged, approval_status, approved_by, approved_at)
+                    VALUES (?,?,?,'MANUAL','HR',TRUE,FALSE,'APPROVED',?,?)""")
+                    .param(employeeId).param(date).param(in).param(hrId).param(now()).update();
+        } else if (in != null) {
+            // Keeps a break in progress: only the start of the session moves.
+            db.sql("UPDATE attendance_sessions SET clock_in = ?, approval_status = 'APPROVED', approved_by = ?, approved_at = ?, flagged = FALSE, verified = TRUE WHERE id = ?")
+                    .param(in).param(hrId).param(now()).param(s.id()).update();
+        } else {
+            int extraBreak = s.breakStarted() != null ? (int) Math.max(0, Duration.between(s.breakStarted(), out).toMinutes()) : 0;
+            db.sql("UPDATE attendance_sessions SET break_minutes = break_minutes + ? WHERE id = ?").param(extraBreak).param(s.id()).update();
+            write(s.id(), s.clockIn(), out, hrId);
+        }
+        recompute(employeeId, date);
+    }
+
+    void validate(LocalDateTime in, LocalDateTime out) {
         if (in == null || out == null || !out.isAfter(in)) throw ApiException.bad("Check-out must be after check-in");
         LocalDateTime limit = now().plusMinutes(5); // small allowance for clock differences
         if (in.isAfter(limit) || out.isAfter(limit)) throw ApiException.bad("Times cannot be in the future");

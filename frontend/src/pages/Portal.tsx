@@ -250,6 +250,7 @@ function Corrections() {
   const [inT, setIn] = useState('09:00')
   const [outT, setOut] = useState('18:00')
   const [reason, setReason] = useState('')
+  const [pick, setPick] = useState<'both' | 'in' | 'out'>('both')
   const [err, setErr] = useState('')
   const [ok, setOk] = useState('')
   const [busy, setBusy] = useState(false)
@@ -262,13 +263,16 @@ function Corrections() {
     get(`/api/me/timesheet?month=${date.slice(0, 7)}`).then(r => { if (live) setRec((r.days as any[]).find(d => d.workDate === date) ?? null) }).catch(() => { if (live) setRec(null) })
     return () => { live = false }
   }, [date])
-  const bad = outT <= inT
+  // Check-in alone needs something to move (or today); check-out alone needs a check-in still open that day.
+  const can = { both: true, in: !!rec?.checkIn || date === today(), out: !!rec?.checkIn && !rec.checkOut }
+  const mode = can[pick] ? pick : 'both'
+  const bad = mode === 'both' ? outT <= inT : mode === 'out' ? outT <= hhmm(rec?.checkIn) : false
   async function submit(e: FormEvent) {
     e.preventDefault(); setErr(''); setOk('')
     if (bad) { setErr('Clock out must be after clock in'); return }
     setBusy(true)
     try {
-      await post('/api/me/corrections', { date, requestedIn: `${date}T${inT}:00`, requestedOut: `${date}T${outT}:00`, reason })
+      await post('/api/me/corrections', { date, requestedIn: mode === 'out' ? null : `${date}T${inT}:00`, requestedOut: mode === 'in' ? null : `${date}T${outT}:00`, reason })
       setOk('Request sent to HR'); setReason(''); load()
     } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }
@@ -285,8 +289,15 @@ function Corrections() {
 
     <form onSubmit={submit}>
       <div className="pm-h"><h3>Correct times</h3></div>
-      <div className="tc-times"><TimeTile label="Clock in" value={inT} onChange={setIn} /><span className="lv-arrow"><IArrowR size={20} /></span><TimeTile label="Clock out" value={outT} onChange={setOut} /></div>
-      <div className="lv-sum"><span className={`lv-days${bad ? ' bad' : ''}`}><b>{bad ? '—' : `${Math.floor(total / 60)}h ${String(total % 60).padStart(2, '0')}m`}</b> worked</span></div>
+      <div className="pm-seg">
+        {([['both', 'Both'], ['in', 'Check-in only'], ['out', 'Check-out only']] as const).map(([k, l]) => <button key={k} type="button" className={mode === k ? 'on' : ''} disabled={!can[k]} onClick={() => setPick(k)}>{l}</button>)}
+      </div>
+      <div className="tc-times">
+        {mode !== 'out' && <TimeTile label="Clock in" value={inT} onChange={setIn} />}
+        {mode === 'both' && <span className="lv-arrow"><IArrowR size={20} /></span>}
+        {mode !== 'in' && <TimeTile label="Clock out" value={outT} onChange={setOut} />}
+      </div>
+      {mode === 'both' && <div className="lv-sum"><span className={`lv-days${bad ? ' bad' : ''}`}><b>{bad ? '—' : `${Math.floor(total / 60)}h ${String(total % 60).padStart(2, '0')}m`}</b> worked</span></div>}
 
       <div className="pm-h"><h3>Reason</h3></div>
       <div className="lv-chips">{CORR_REASONS.map(r => <button key={r} type="button" className={reason === r ? 'on' : ''} onClick={() => setReason(r)}>{r}</button>)}</div>
@@ -304,7 +315,7 @@ function Corrections() {
           <span className={`lv-st ${st}`}>{st === 'ok' ? <ICheckCircle size={22} /> : st === 'wait' ? <IClock size={22} /> : <IX size={22} />}</span>
           <div className="lv-req-m">
             <b>{nice(c.workDate)}</b>
-            <small>{c.originalIn ? `${fmtTime(c.originalIn)} – ${c.originalOut ? fmtTime(c.originalOut) : '—'}` : 'No record'} <IArrowR size={11} /> <b style={{ color: 'var(--ok)' }}>{fmtTime(c.requestedIn)} – {fmtTime(c.requestedOut)}</b></small>
+            <small>{c.originalIn ? `${fmtTime(c.originalIn)} – ${c.originalOut ? fmtTime(c.originalOut) : '—'}` : 'No record'} <IArrowR size={11} /> <b style={{ color: 'var(--ok)' }}>{c.requestedIn && c.requestedOut ? `${fmtTime(c.requestedIn)} – ${fmtTime(c.requestedOut)}` : c.requestedIn ? `Check-in ${fmtTime(c.requestedIn)}` : `Check-out ${fmtTime(c.requestedOut)}`}</b></small>
             <small>{c.status.toLowerCase()}{c.reason && ` · ${c.reason}`}</small>
           </div>
         </section>)
