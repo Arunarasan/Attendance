@@ -6,6 +6,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.Clock;
 import java.time.DayOfWeek;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
@@ -15,7 +16,11 @@ import java.util.function.Function;
 /** Monthly attendance register: one row per employee, one cell per day. */
 @Service
 public class ReportService {
-    public record Cell(String date, String status, LocalDateTime checkIn, LocalDateTime checkOut, int workedMinutes, int overtimeMinutes, String note) {}
+    public record Cell(String date, String status, LocalDateTime checkIn, LocalDateTime checkOut, int workedMinutes, int overtimeMinutes, String note,
+                       List<Session> sessions) {}
+
+    /** One clock-in to clock-out pair. minutes is null while there is no clock-out; only APPROVED ones count towards the day total. */
+    public record Session(LocalDateTime clockIn, LocalDateTime clockOut, Integer minutes, String approvalStatus) {}
 
     public record Line(long id, String name, String code, boolean active, List<Cell> cells, int present, int noCheckout, int leave,
                        int holiday, int weeklyOff, int absent, int workedMinutes, int overtimeMinutes) {}
@@ -48,6 +53,19 @@ public class ReportService {
         Map<String, Att> att = new HashMap<>();
         for (Att a : db.sql("SELECT employee_id, work_date, check_in, check_out, worked_minutes, overtime_minutes FROM attendance WHERE work_date BETWEEN ? AND ?")
                 .param(from).param(to).query(Att.class).list()) att.put(a.employeeId() + "|" + a.workDate(), a);
+
+        // Sessions are listed on one employee's report only; the company register stays small.
+        Map<LocalDate, List<Session>> sessions = new HashMap<>();
+        if (employeeId != null) {
+            record Ses(LocalDate workDate, LocalDateTime clockIn, LocalDateTime clockOut, int breakMinutes, String approvalStatus) {}
+            for (Ses s : db.sql("SELECT work_date, clock_in, clock_out, break_minutes, approval_status FROM attendance_sessions "
+                            + "WHERE employee_id = ? AND work_date BETWEEN ? AND ? AND approval_status <> 'REJECTED' ORDER BY clock_in")
+                    .param(employeeId).param(from).param(to).query(Ses.class).list()) {
+                Integer minutes = s.clockOut() == null ? null
+                        : (int) Math.max(0, Duration.between(s.clockIn(), s.clockOut()).toMinutes() - s.breakMinutes());
+                sessions.computeIfAbsent(s.workDate(), k -> new ArrayList<>()).add(new Session(s.clockIn(), s.clockOut(), minutes, s.approvalStatus()));
+            }
+        }
 
         record Lv(long employeeId, LocalDate startDate, LocalDate endDate, String code) {}
         Map<Long, List<Lv>> leaves = new HashMap<>();
@@ -86,7 +104,8 @@ public class ReportService {
                     else { status = "A"; a++; }
                 }
                 cells.add(new Cell(d.toString(), status, at == null ? null : at.checkIn(), at == null ? null : at.checkOut(),
-                        at == null ? 0 : at.workedMinutes(), at == null ? 0 : at.overtimeMinutes(), note));
+                        at == null ? 0 : at.workedMinutes(), at == null ? 0 : at.overtimeMinutes(), note,
+                        sessions.getOrDefault(d, List.of())));
             }
             out.add(new Line(e.id(), e.name(), e.employeeCode(), e.active(), cells, p, n, l, h, w, a, worked, ot));
         }

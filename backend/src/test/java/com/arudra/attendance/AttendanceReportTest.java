@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.*;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.Map;
 
@@ -18,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class AttendanceReportTest {
     @Autowired TestRestTemplate http;
     @Autowired ObjectMapper json;
+    @Autowired JdbcTemplate db;
 
     ResponseEntity<String> get(String token, String url) {
         HttpHeaders h = new HttpHeaders();
@@ -40,6 +42,18 @@ class AttendanceReportTest {
         long id = line.get("id").asLong();
         JsonNode one = json.readTree(get(admin, "/api/hr/attendance/report?month=2020-02&employeeId=" + id).getBody());
         assertEquals(1, one.get("employees").size());
+
+        // Two closed sessions and a rejected one on one day: the report lists the two that count.
+        String insert = "INSERT INTO attendance_sessions (employee_id, work_date, clock_in, clock_out, break_minutes, source, approval_status) VALUES (?,?,?,?,?,'MANUAL',?)";
+        db.update(insert, id, "2020-02-03", "2020-02-03 09:00:00", "2020-02-03 12:00:00", 0, "APPROVED");
+        db.update(insert, id, "2020-02-03", "2020-02-03 13:00:00", "2020-02-03 17:30:00", 30, "PENDING");
+        db.update(insert, id, "2020-02-03", "2020-02-03 18:00:00", "2020-02-03 19:00:00", 0, "REJECTED");
+        JsonNode day = json.readTree(get(admin, "/api/hr/attendance/report?month=2020-02&employeeId=" + id).getBody())
+                .get("employees").get(0).get("cells").get(2);
+        assertEquals(2, day.get("sessions").size(), day.toString());
+        assertEquals(180, day.get("sessions").get(0).get("minutes").asInt());
+        assertEquals(240, day.get("sessions").get(1).get("minutes").asInt());
+        assertEquals("PENDING", day.get("sessions").get(1).get("approvalStatus").asText());
 
         assertEquals(400, get(admin, "/api/hr/attendance/report?month=nope").getStatusCode().value());
         assertEquals(404, get(admin, "/api/hr/attendance/report?month=2020-02&employeeId=99999").getStatusCode().value());

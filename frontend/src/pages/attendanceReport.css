@@ -21,6 +21,7 @@
 .ar-days { width: 100%; border-collapse: collapse; font-size: 13px; }
 .ar-days th { text-align: left; color: var(--muted); font-weight: 500; padding: 6px 8px; }
 .ar-days td { padding: 7px 8px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.ar-days tr.ar-session td { border-top: 0; padding-top: 2px; padding-bottom: 2px; color: var(--muted); font-size: 12px; }
 .ar-pill { padding: 2px 8px; font-size: 12px; font-weight: 600; white-space: nowrap; border-radius: 6px; }
 .ar-print-title { display: none; }
 @media (max-width: 600px) { .ar-sum { grid-template-columns: repeat(2, 1fr); } }
