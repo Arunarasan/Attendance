@@ -16,7 +16,7 @@ const IconArrow = () => <Svg size={20}><path d="M5 12h14M13 6l6 6-6 6" /></Svg>
 const IconFace = () => <Svg size={20}><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2" /><path d="M9 10v1M15 10v1M9.500 15c.7.7 1.500 1 2.500 1s1.800-.3 2.500-1" /></Svg>
 
 /** One box: employee ID or phone number signs in an employee; an email signs in HR/admin. */
-export default function Login({ onDone }: { onDone: () => void }) {
+export default function Login({ onDone, stay }: { onDone: () => void; stay?: boolean }) {
   const nav = useNavigate()
   const remembered = readRemembered()
   const [ident, setIdent] = useState(remembered)
@@ -41,7 +41,7 @@ export default function Login({ onDone }: { onDone: () => void }) {
       try { remember ? localStorage.setItem(REMEMBER_KEY, id) : localStorage.removeItem(REMEMBER_KEY) } catch { /* storage unavailable */ }
       setAuth({ kind: 'jwt', token: r.token })
       onDone()
-      nav(r.employee.role === 'EMPLOYEE' ? '/' : '/hr')
+      if (!stay) nav(r.employee.role === 'EMPLOYEE' ? '/' : '/hr')
     } catch (e: any) {
       setErr(e.message)
     } finally {

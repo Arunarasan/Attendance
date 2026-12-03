@@ -7,17 +7,21 @@ import './attendanceReport.css'
 type Session = { clockIn: string; clockOut: string | null; minutes: number | null; approvalStatus: string }
 type Cell = { sessions: Session[]; date: string; status: string; checkIn: string | null; checkOut: string | null; workedMinutes: number; overtimeMinutes: number; note: string | null }
 type Line = { id: number; name: string; code: string; active: boolean; cells: Cell[]; present: number; noCheckout: number; leave: number; holiday: number; weeklyOff: number; absent: number; workedMinutes: number; overtimeMinutes: number }
-type Report = { month: string; days: string[]; employees: Line[] }
+export type Report = { month: string; days: string[]; employees: Line[] }
 
 const NAME: Record<string, string> = { P: 'Present', N: 'No check-out', L: 'Leave', H: 'Holiday', W: 'Weekly off', A: 'Absent', F: '' }
 const mark = (c: Cell) => c.status === 'F' ? '' : c.status === 'N' ? 'P*' : c.status
-const shiftMonth = (m: string, n: number) => { const [y, mo] = m.split('-').map(Number); const d = new Date(y, mo - 1 + n, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` }
-const monthLabel = (m: string) => new Date(m + '-01T00:00').toLocaleDateString([], { month: 'long', year: 'numeric' })
+export const shiftMonth = (m: string, n: number) => { const [y, mo] = m.split('-').map(Number); const d = new Date(y, mo - 1 + n, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` }
+export const monthLabel = (m: string) => new Date(m + '-01T00:00').toLocaleDateString([], { month: 'long', year: 'numeric' })
 const dayLabel = (d: string) => new Date(d + 'T00:00').toLocaleDateString([], { weekday: 'short', day: '2-digit', month: 'short' })
 const approval = (s: Session) => s.approvalStatus === 'APPROVED' ? 'Approved' : 'Waiting approval'
 const hours = (minutes: number) => Math.round(minutes / 60 * 100) / 100
-// The Android app's web view cannot save files made by the page.
-const inApp = () => !!window.AndroidKeystore
+// Older versions of the Android app cannot save files.
+const oldApp = () => !!window.AndroidKeystore && !window.AndroidFiles
+
+/** The company register as spreadsheet rows. */
+export const registerRows = (data: Report, lines: Line[]) => [['Employee ID', 'Name', ...data.days.map(d => d.slice(8)), 'Present', 'Leave', 'Holiday', 'Weekly off', 'Absent', 'Worked hours', 'Overtime hours'],
+  ...lines.map(l => [l.code, l.name, ...l.cells.map(mark), l.present + l.noCheckout, l.leave, l.holiday, l.weeklyOff, l.absent, hours(l.workedMinutes), hours(l.overtimeMinutes)])]
 
 /** employeeId omitted = the whole-company monthly register; given = that employee's day-by-day report. */
 export default function AttendanceReport({ employeeId }: { employeeId?: number }) {
@@ -42,8 +46,7 @@ export default function AttendanceReport({ employeeId }: { employeeId?: number }
           c.date, NAME[c.status], i === 0 ? c.sessions.length : '', s ? i + 1 : '', s ? fmtTime(s.clockIn) : '', s?.clockOut ? fmtTime(s.clockOut) : '',
           s?.minutes != null ? hours(s.minutes) : '', s ? approval(s) : '', i === 0 ? hours(c.workedMinutes) : '', i === 0 ? hours(c.overtimeMinutes) : '', c.note ?? '']))])
     } else {
-      downloadXlsx(`attendance-register-${month}.xlsx`, `Register ${month}`, [['Employee ID','Name', ...data.days.map(d => d.slice(8)), 'Present', 'Leave', 'Holiday', 'Weekly off', 'Absent', 'Worked hours', 'Overtime hours'],
-        ...lines.map(l => [l.code, l.name, ...l.cells.map(mark), l.present + l.noCheckout, l.leave, l.holiday, l.weeklyOff, l.absent, hours(l.workedMinutes), hours(l.overtimeMinutes)])])
+      downloadXlsx(`attendance-register-${month}.xlsx`, `Register ${month}`, registerRows(data, lines))
     }
   }
 
@@ -54,7 +57,7 @@ export default function AttendanceReport({ employeeId }: { employeeId?: number }
     <div className="ar-actions"><button className="btn ghost" disabled={!data} onClick={exportExcel}>Download Excel</button>
       <button className="btn ghost" onClick={() => window.print()}>Print</button></div>
   </div>)
-  const note = inApp() && <p className="muted">Downloading does not work inside the phone app. Open this site in Chrome to get the Excel file.</p>
+  const note = oldApp() && <p className="muted">This version of the phone app cannot download. Update the app, or open this site in Chrome.</p>
 
   if (err) return <>{bar}<div className="err">{err}</div></>
   if (!data) return <>{bar}<p className="muted">Loading…</p></>

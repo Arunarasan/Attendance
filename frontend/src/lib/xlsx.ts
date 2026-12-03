@@ -1,4 +1,8 @@
 /** A very small .xlsx writer: one sheet, a bold header row, text and number cells. No library needed. */
+declare global {
+  interface Window { AndroidFiles?: { save(name: string, mimeType: string, base64: string): void } }
+}
+
 export type XlsxCell = string | number | null | undefined
 
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -79,7 +83,15 @@ export function xlsxBytes(sheetName: string, rows: XlsxCell[][]): Uint8Array<Arr
 }
 
 export function downloadXlsx(fileName: string, sheetName: string, rows: XlsxCell[][]) {
-  const url = URL.createObjectURL(new Blob([xlsxBytes(sheetName, rows)], { type: XLSX_TYPE }))
+  const bytes = xlsxBytes(sheetName, rows)
+  // The Android app cannot save a page-made file itself, so it is given the bytes.
+  if (window.AndroidFiles) {
+    let binary = ''
+    for (const b of bytes) binary += String.fromCharCode(b)
+    window.AndroidFiles.save(fileName, XLSX_TYPE, btoa(binary))
+    return
+  }
+  const url = URL.createObjectURL(new Blob([bytes], { type: XLSX_TYPE }))
   const a = document.createElement('a')
   a.href = url
   a.download = fileName

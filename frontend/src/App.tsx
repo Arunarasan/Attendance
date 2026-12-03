@@ -9,6 +9,7 @@ import AppPair from './pages/AppPair'
 import FacePunch from './pages/FacePunch'
 import LoadingScreen from './components/LoadingScreen'
 import ChangePasswordRequired from './pages/ChangePasswordRequired'
+import ReportsDownload from './pages/ReportsDownload'
 
 export type Me = { id: number; name: string; role: string; employeeCode: string; mustChangePassword?: boolean }
 
@@ -23,7 +24,8 @@ function Shell() {
   }
   useEffect(() => {
     load()
-    const lost = () => { setMe(null); nav('/login') }
+    // /reports shows the sign-in form in place, so signing in again carries on to the download.
+    const lost = () => { setMe(null); if (window.location.pathname !== '/reports') nav('/login') }
     window.addEventListener('auth-lost', lost)
     return () => window.removeEventListener('auth-lost', lost)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -41,6 +43,7 @@ function Shell() {
     <Routes>
       <Route path="/login" element={me ? <Navigate to={isHr ? '/hr' : '/'} /> : <Login onDone={() => { load(); }} />} />
       <Route path="/punch" element={<FacePunch />} />
+      <Route path="/reports" element={!me ? <Login stay onDone={load} /> : isHr ? <ReportsDownload onLogout={() => { setAuth(null); setMe(null) }} /> : <Navigate to="/" />} />
       <Route path="/kiosk" element={<Kiosk />} />
       <Route path="/app/pair" element={me ? <Navigate to="/" /> : <AppPair onDone={load} />} />
       <Route path="/hr/*" element={me ? (isHr ? <Hr me={me} onLogout={logout} /> : <Navigate to="/" />) : <Navigate to={loginPath} />} />
