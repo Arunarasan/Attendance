@@ -1,7 +1,7 @@
 import { FormEvent, ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, fmtDateTime, fmtHours, fmtTime, get, post, today } from '../lib/api'
 import { getBestPosition } from '../lib/geo'
-import { hasLocalKey, publicKeyB64, signNonce, wifiBssid } from '../lib/deviceKey'
+import { hasLocalKey, publicKeyB64, signNonce, wifiBssid, wifiHint } from '../lib/deviceKey'
 import FaceCapture from '../components/FaceCapture'
 import PunchCheckSheet, { type Issue } from '../components/PunchCheckSheet'
 import FaceEnrol from './FaceEnrol'
@@ -31,6 +31,7 @@ function ClockWidget({ onChange }: { onChange: () => void }) {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [note, setNote] = useState('')
+  const [wifiMissing, setWifiMissing] = useState(false)   // the last punch had no readable WiFi address
   // A punch that failed a check: nothing is recorded until the person fixes it or sends it to HR.
   const [sheet, setSheet] = useState<null | { action: 'in' | 'out'; issues: Issue[]; blocked: boolean; err: string }>(null)
   const captured = useRef<Record<string, unknown> | null>(null)
@@ -58,6 +59,7 @@ function ClockWidget({ onChange }: { onChange: () => void }) {
           if (face) body = { ...body, descriptor: face }
           const bssid = wifiBssid()
           if (bssid) body = { ...body, bssid }
+          setWifiMissing(!bssid)
           captured.current = body
         }
         if (await hasLocalKey()) {
@@ -106,6 +108,7 @@ function ClockWidget({ onChange }: { onChange: () => void }) {
     </section>
     {err && <div className="err">{err}</div>}
     {note && <div className="msg">{note}</div>}
+    {wifiMissing && wifiHint() && <div className="err">{wifiHint()}</div>}
     {day && <p className="pm-muted">Paid so far today: {fmtHours(day.workedMinutes)}{day.overtimeMinutes > 0 && ` (overtime ${fmtHours(day.overtimeMinutes)})`}</p>}
     {data && data.sessions.length > 0 && <section className="pm-card pm-list">
       {data.sessions.map(s => (

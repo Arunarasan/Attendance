@@ -5,8 +5,21 @@
 declare global {
   interface Window {
     AndroidKeystore?: { publicKey(): string; sign(data: string): string }
-    AndroidWifi?: { bssid(): string }
+    AndroidWifi?: { bssid(): string; status?(): string }
   }
+}
+
+/** A hint for the person when the app could not read the WiFi address; undefined when fine or not in the Android app. */
+export function wifiHint(): string | undefined {
+  try {
+    if (!window.AndroidWifi?.status) return undefined
+    switch (window.AndroidWifi.status()) {
+      case 'location-off': return 'Turn on Location (GPS) in your phone settings so the app can detect the office WiFi.'
+      case 'no-permission': return 'Allow Location permission for this app so it can detect the office WiFi.'
+      case 'not-on-wifi': return 'Connect to the office WiFi to punch from the office.'
+      default: return undefined
+    }
+  } catch { return undefined }
 }
 
 /** The connected access point's BSSID, available only inside the Android app (browsers cannot read WiFi details). */
