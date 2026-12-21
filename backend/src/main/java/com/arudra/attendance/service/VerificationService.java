@@ -106,6 +106,7 @@ public class VerificationService {
         Double distance = null;
         Long locId = null;
         Double faceDistance = null;
+        boolean networkMismatch = false;
 
         if (!"OFFICE_DEVICE".equals(emp.attendanceMethod())) {
             // location
@@ -135,7 +136,7 @@ public class VerificationService {
             // office WiFi / network
             switch (!checkOn(emp.id(), "require_wifi") ? NetworkService.Result.NOT_CONFIGURED : networks.check(in.clientIp(), in.bssid())) {
                 case MATCH -> methods.add("WIFI");
-                case MISMATCH -> { methods.add("WIFI"); add(reasons, issues, "NETWORK", "Not on the office network"); }
+                case MISMATCH -> { methods.add("WIFI"); add(reasons, issues, "NETWORK", "Not on the office network"); networkMismatch = true; }
                 case NOT_CONFIGURED -> { }
             }
 
@@ -161,6 +162,13 @@ public class VerificationService {
             case VERIFIED -> { deviceVerified = true; methods.add("DEVICE"); }
             case SKIPPED, NOT_BOUND -> { }
             default -> { deviceVerified = false; methods.add("DEVICE"); add(reasons, issues, "DEVICE", "Phone check failed: " + o); }
+        }
+
+        // The only failed check is the network, yet the person is clearly at the office (good GPS fix inside the geofence,
+        // face matched, bound phone verified): the office's public IP has probably changed, so let the server learn it.
+        if (networkMismatch && reasons.size() == 1 && Boolean.TRUE.equals(deviceVerified) && distance != null
+                && in.accuracy() != null && in.accuracy() <= 100 && faceDistance != null && faceDistance <= cfg.faceWeak()) {
+            networks.learn(emp.id(), in.clientIp());
         }
 
         return new Eval(!reasons.isEmpty(), reasons.isEmpty() ? null : String.join("; ", reasons),

@@ -150,7 +150,7 @@ export function Networks() {
         }}><IWifi size={20} />Use this phone's WiFi address (BSSID)</button>}
         <div className="grid">
           <div><label htmlFor="location-f5">Name</label><input id="location-f5" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} required placeholder="e.g. Office WiFi" /></div>
-          <div><label htmlFor="location-f6">Public IP or range (CIDR)</label><input id="location-f6" value={f.cidr} placeholder="203.0.113.7 or 203.0.113.0/24" onChange={e => setF({ ...f, cidr: e.target.value })} /></div>
+          <div><label htmlFor="location-f6">Public IP, range or DDNS hostname</label><input id="location-f6" value={f.cidr} placeholder="203.0.113.7, 203.0.113.0/24 or office.ddns.net" onChange={e => setF({ ...f, cidr: e.target.value })} /></div>
           <div><label htmlFor="location-f7">Access point BSSID (Android app)</label><input id="location-f7" value={f.bssid} placeholder="aa:bb:cc:dd:ee:ff" onChange={e => setF({ ...f, bssid: e.target.value })} /></div>
         </div>
         {err && <div className="err">{err}</div>}
@@ -160,7 +160,7 @@ export function Networks() {
       <div className="lh-types">
         {data?.map(n => (
           <div key={n.id} className={`lh-type lc-card${n.active ? '' : ' off'}`}>
-            <div className="lh-type-top"><span className="lh-ic"><IWifi size={24} /></span><div className="lh-type-name"><b className="lc-nm">{n.name}</b><small>{n.active ? 'Checking this network' : 'Not checked'}</small></div></div>
+            <div className="lh-type-top"><span className="lh-ic"><IWifi size={24} /></span><div className="lh-type-name"><b className="lc-nm">{n.name}</b><small>{n.active ? (n.learned ? 'Checking · learned automatically' : 'Checking this network') : 'Not checked'}</small></div></div>
             <div className="lc-kv"><small>IP / range</small><b>{n.cidr ?? '—'}</b></div>
             <div className="lc-kv"><small>BSSID</small><b>{n.bssid ?? '—'}</b></div>
             <div className="lh-toggles">
