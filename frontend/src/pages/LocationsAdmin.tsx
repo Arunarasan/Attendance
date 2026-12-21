@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react'
 import { del, get, post, put } from '../lib/api'
+import { wifiBssid, wifiHint } from '../lib/deviceKey'
 import { ICheckCircle, IAlert, IPin, ISend } from '../components/icons'
 import { Svg } from '../components/icons'
 import './leaveHolidays.css'
@@ -143,6 +144,10 @@ export function Networks() {
       {help && <div className="ap-note"><IAlert size={18} /><p>Browsers cannot read the WiFi name, so open this page <b>while connected to the office WiFi</b> and press “Use my current network”. The Android app can also match the access point (BSSID).</p></div>}
       {open && <form className="lh-form lc-add" onSubmit={add}>
         <button type="button" className="lc-here" onClick={useMine}><IWifi size={20} />Use my current network</button>
+        {window.AndroidWifi && <button type="button" className="lc-here" onClick={() => {
+          const b = wifiBssid()
+          if (b) setF(x => ({ ...x, bssid: b, name: x.name || 'Office WiFi' })); else setErr(wifiHint() ?? 'Could not read the WiFi address.')
+        }}><IWifi size={20} />Use this phone's WiFi address (BSSID)</button>}
         <div className="grid">
           <div><label htmlFor="location-f5">Name</label><input id="location-f5" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} required placeholder="e.g. Office WiFi" /></div>
           <div><label htmlFor="location-f6">Public IP or range (CIDR)</label><input id="location-f6" value={f.cidr} placeholder="203.0.113.7 or 203.0.113.0/24" onChange={e => setF({ ...f, cidr: e.target.value })} /></div>
