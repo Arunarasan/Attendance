@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
+import { wifiUnreadable } from '../lib/deviceKey'
 import { useT } from '../lib/i18n'
 import { IAlert } from './icons'
 
@@ -16,6 +17,8 @@ export default function PunchCheckSheet({ issues, blocked, busy, error, onRetry,
   const { t } = useT()
   const [note, setNote] = useState('')
   const [touched, setTouched] = useState(false)
+  // Read once, when the check failed. "Connect to the office WiFi" is no help to someone on it whose Location is off.
+  const [unreadable] = useState(wifiUnreadable)
   const missing = touched && !note.trim()
   const text = (code: string, suffix = '') => { const k = `pc_${code}${suffix}`; const v = t(k); return v === k ? '' : v }
   return createPortal(
@@ -24,10 +27,10 @@ export default function PunchCheckSheet({ issues, blocked, busy, error, onRetry,
         <h3><IAlert size={22} />{blocked ? t('pc_titleBlocked') : t('pc_title')}</h3>
         <p className="pcs-intro">{blocked ? t('pc_introBlocked') : t('pc_intro')}</p>
         <ul className="pcs-list">
-          {issues.map(i => (
+          {issues.map(i => i.code === 'NETWORK' && unreadable ? { code: `NETWORK_${unreadable}`, message: '' } : i).map(i => (
             <li key={i.code + i.message}>
               <span className="pcs-x" aria-hidden="true">✕</span>
-              <div><b>{text(i.code) || i.message}</b>{text(i.code) && i.message !== text(i.code) && <small className="pcs-det">{i.message}</small>}
+              <div><b>{text(i.code) || i.message}</b>{text(i.code) && i.message && i.message !== text(i.code) && <small className="pcs-det">{i.message}</small>}
                 {text(i.code, '_h') && <small>{text(i.code, '_h')}</small>}</div>
             </li>))}
         </ul>

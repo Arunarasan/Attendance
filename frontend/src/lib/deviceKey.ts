@@ -22,6 +22,14 @@ export function wifiHint(): string | undefined {
   } catch { return undefined }
 }
 
+/** Why the app could not check the WiFi although the phone may well be on it: Location is off, or not allowed for the app. */
+export function wifiUnreadable(): 'LOCATION_OFF' | 'NO_PERMISSION' | undefined {
+  try {
+    const s = window.AndroidWifi?.status?.()
+    return s === 'location-off' ? 'LOCATION_OFF' : s === 'no-permission' ? 'NO_PERMISSION' : undefined
+  } catch { return undefined }
+}
+
 /** The connected access point's BSSID, available only inside the Android app (browsers cannot read WiFi details). */
 export function wifiBssid(): string | undefined {
   try {
