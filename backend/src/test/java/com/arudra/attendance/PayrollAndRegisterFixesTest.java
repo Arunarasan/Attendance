@@ -111,7 +111,17 @@ class PayrollAndRegisterFixesTest {
         assertTrue(pay(e).warning().contains("2026-10-20"), pay(e).warning());
         employees.update(e.id(), new EmployeeService.Input(null, null, null, null, null, null, null, null, null, null, null, LocalDate.of(2024, 1, 1)), 1);
         assertNull(pay(e).warning());
+        money("11000.00", pay(e).gross());       // the days before the 20th are now absences until HR enters them
+        worked(e.id(), OCT.atDay(1), OCT.atDay(19));
+        money("27000.00", pay(e).gross());
         assertEquals(LocalDate.of(2024, 1, 1), employees.get(e.id()).joinedOn());
+    }
+
+    @Test
+    void someoneWithoutASalaryIsNotWarnedAbout() {
+        M.EmpView e = employee("MONTHLY", null);
+        db.sql("UPDATE employees SET base_salary = 0 WHERE id = ?").param(e.id()).update();
+        assertNull(pay(e).warning());
     }
 
     @Test

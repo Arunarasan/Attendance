@@ -170,9 +170,9 @@ public class PayrollService {
     }
 
     /** Without a joining date a monthly salary is cut on a guess, so HR is told which date was used. */
-    static String startWarning(CalendarService.Start start, String mode, double share) {
-        if (start.known() || share >= 1 || !"MONTHLY".equals(mode)) return null;
-        return "No joining date is set, so salary is counted only from " + start.date() + ", their first day in the app. If they joined earlier, set the joining date under Employees, Profile.";
+    static String startWarning(CalendarService.Start start, String mode, BigDecimal baseSalary, double share) {
+        if (baseSalary.signum() == 0 || start.known() || share >= 1 || !"MONTHLY".equals(mode)) return null;
+        return "No joining date is set, so salary is counted only from " + start.date() + ", their first day in the app. If they joined earlier, set the joining date under Employees, Profile, and enter the earlier days they worked under Attendance, Fix a time: days with nothing recorded count as absent.";
     }
 
     /** Works out every active employee's pay for the month without saving anything. */
@@ -253,7 +253,7 @@ public class PayrollService {
                     BigDecimal.valueOf(lopApplied ? dm.lopDays() : 0).setScale(1, RoundingMode.HALF_UP), lopAmt, allowances, bonus, sc.score(), lopApplied,
                     byHours ? "HOURS" : null, hc == null ? BigDecimal.ZERO : hc.requiredHours(), hc == null ? BigDecimal.ZERO : hc.shortfallHours(),
                     hc == null ? BigDecimal.ZERO : hc.shortfallAmount(), hc == null ? BigDecimal.ZERO : hc.extraHours(), hc == null ? BigDecimal.ZERO : hc.extraAmount(),
-                    warning != null ? warning : startWarning(start, empMode, share)));
+                    warning != null ? warning : startWarning(start, empMode, e.baseSalary(), share)));
         }
         return out;
     }
