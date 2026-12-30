@@ -12,6 +12,7 @@ import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -113,13 +114,33 @@ public class NetworkService {
         }
     }
 
-    public void add(String name, String cidr, String bssid) {
+    private record Entry(String name, String cidr, String bssid) {}
+
+    private static Entry checked(String name, String cidr, String bssid) {
         if (name == null || name.isBlank()) throw ApiException.bad("name is required");
         String c = cidr == null || cidr.isBlank() ? null : cidr.trim();
-        String b = bssid == null || bssid.isBlank() ? null : bssid.trim().toLowerCase();
+        String b = bssid == null || bssid.isBlank() ? null : bssid.trim().toLowerCase().replace('-', ':');
         if (c == null && b == null) throw ApiException.bad("Give an IP/CIDR or a BSSID");
         if (c != null && !valid(c)) throw ApiException.bad("Invalid IP, range or hostname, for example 203.0.113.7, 203.0.113.0/24 or office.ddns.net");
-        db.sql("INSERT INTO office_networks (name, cidr, bssid) VALUES (?,?,?)").param(name.trim()).param(c).param(b).update();
+        if (b != null && !b.matches("([0-9a-f]{2}:){5}[0-9a-f]{2}")) throw ApiException.bad("Invalid BSSID, it looks like aa:bb:cc:dd:ee:ff");
+        return new Entry(name.trim(), c, b);
+    }
+
+    public void add(String name, String cidr, String bssid) {
+        Entry e = checked(name, cidr, bssid);
+        db.sql("INSERT INTO office_networks (name, cidr, bssid) VALUES (?,?,?)").param(e.name()).param(e.cidr()).param(e.bssid()).update();
+    }
+
+    /**
+     * Replaces the name and both addresses; a blank address is removed. A learned network whose address HR changes becomes
+     * HR's own, so it no longer expires or gets dropped to make room for newly learned ones.
+     */
+    public void update(long id, String name, String cidr, String bssid) {
+        Entry e = checked(name, cidr, bssid);
+        Net old = list().stream().filter(n -> n.id() == id).findFirst().orElseThrow(() -> ApiException.notFound("Network"));
+        boolean learned = old.learned() && Objects.equals(old.cidr(), e.cidr()) && Objects.equals(old.bssid(), e.bssid());
+        db.sql("UPDATE office_networks SET name = ?, cidr = ?, bssid = ?, learned = ? WHERE id = ?")
+                .param(e.name()).param(e.cidr()).param(e.bssid()).param(learned).param(id).update();
     }
 
     public void setActive(long id, boolean active) {

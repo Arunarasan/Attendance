@@ -1,5 +1,6 @@
 package com.arudra.attendance;
 
+import com.arudra.attendance.config.ApiException;
 import com.arudra.attendance.service.NetworkService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -131,6 +132,40 @@ class LearnedNetworkTest {
         networks.learn("8.8.4.4");
         assertEquals(1, learned().size());
         assertEquals(NetworkService.Result.MISMATCH, networks.check("8.8.4.4", null));
+    }
+
+    @Test
+    void hrCanEditANetwork() throws Exception {
+        String admin = call(HttpMethod.POST, "/api/auth/login", null, null, Map.of("email", "admin@example.com", "password", "ChangeMe123!")).get("token").asText();
+        long id = networks.list().get(0).id();
+        networks.setActive(id, false);
+        call(HttpMethod.PUT, "/api/hr/networks/" + id, admin, null, Map.of("name", "New router", "cidr", "9.9.9.9", "bssid", "11-22-33-44-55-AA"));
+        NetworkService.Net n = networks.list().get(0);
+        assertEquals("New router 9.9.9.9 11:22:33:44:55:aa", n.name() + " " + n.cidr() + " " + n.bssid());
+        assertFalse(n.active());                                     // editing does not switch the check back on
+        call(HttpMethod.PUT, "/api/hr/networks/" + id, admin, null, Map.of("active", true));
+        assertEquals("New router", networks.list().get(0).name());   // and switching it does not change the rest
+        assertEquals(NetworkService.Result.MATCH, networks.check("9.9.9.9", null));
+        assertEquals(NetworkService.Result.MATCH, networks.check("1.1.1.1", "11:22:33:44:55:aa"));
+        assertEquals(NetworkService.Result.MISMATCH, networks.check("1.1.1.1", AP));
+
+        networks.update(id, "New router", "", "11:22:33:44:55:aa");
+        assertNull(networks.list().get(0).cidr());
+        assertThrows(ApiException.class, () -> networks.update(id, "New router", "", " "));
+        assertThrows(ApiException.class, () -> networks.update(id, " ", "9.9.9.9", null));
+        assertThrows(ApiException.class, () -> networks.update(id, "New router", null, "not-an-address"));
+        assertThrows(ApiException.class, () -> networks.update(-1, "New router", "9.9.9.9", null));
+        assertEquals("11:22:33:44:55:aa", networks.list().get(0).bssid());
+    }
+
+    @Test
+    void aLearnedAddressHrChangesBecomesHrsOwn() {
+        networks.learn("8.8.4.4");
+        NetworkService.Net n = learned().get(0);
+        networks.update(n.id(), "Main office", n.cidr(), n.bssid());
+        assertEquals("Main office", learned().get(0).name());        // a new name alone leaves it learned
+        networks.update(n.id(), "Main office", "8.8.4.5", null);
+        assertTrue(learned().isEmpty());
     }
 
     @Test

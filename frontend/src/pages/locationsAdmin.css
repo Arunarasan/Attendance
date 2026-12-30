@@ -24,4 +24,7 @@
 .lc-kv { display: flex; flex-direction: column; padding: 8px 12px; border-radius: 12px; background: #F8F5EA; border: 1px solid var(--line); }
 .lc-kv small { color: var(--muted); font-size: 11px; } .lc-kv b { font-size: 14px; word-break: break-all; font-weight: 600; }
 .lc-del { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; border: 1px solid #f3b6b6; background: #F8F5EA; color: var(--bad); border-radius: 99px; padding: 4px 12px; font: 500 12px 'Poppins', sans-serif; cursor: pointer; }
+.lc-edit { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; border: 1px solid #287A3E; background: #e9f1dc; color: #1f6a34; border-radius: 99px; padding: 4px 12px; font: 500 12px 'Poppins', sans-serif; cursor: pointer; }
+.lc-edit + .lc-del { margin-left: 0; }
+.lc-btns { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 0; }
 .lc-del:hover { background: var(--bad-bg); }

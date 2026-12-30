@@ -1,6 +1,6 @@
-import { FormEvent, useEffect, useState } from 'react'
+import { FormEvent, useEffect, useId, useState } from 'react'
 import { del, get, post, put } from '../lib/api'
-import { wifiBssid, wifiHint } from '../lib/deviceKey'
+import { internetViaWifi, wifiBssid, wifiHint } from '../lib/deviceKey'
 import { getBestPosition } from '../lib/geo'
 import { ICheckCircle, IAlert, IPin, ISend } from '../components/icons'
 import { Svg } from '../components/icons'
@@ -19,6 +19,7 @@ function useLoad<T>(path: string) {
 
 const IWifi = ({ size = 22 }: { size?: number }) => <Svg size={size}><path d="M2.500 9a14 14 0 0 1 19 0M5.500 12.500a9.500 9.500 0 0 1 13 0M8.500 16a5 5 0 0 1 7 0" /><circle cx="12" cy="19.300" r="1" /></Svg>
 const ITrash = ({ size = 18 }: { size?: number }) => <Svg size={size}><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></Svg>
+const IEdit = ({ size = 18 }: { size?: number }) => <Svg size={size}><path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4" /></Svg>
 const IAim = ({ size = 18 }: { size?: number }) => <Svg size={size}><circle cx="12" cy="12" r="7" /><circle cx="12" cy="12" r="2" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /></Svg>
 
 function Toggle({ on, onLabel, offLabel, onClick }: { on: boolean; onLabel: string; offLabel: string; onClick: () => void }) {
@@ -141,17 +142,59 @@ export function Locations() {
 
 /* ---------------- WiFi ---------------- */
 
+type Net = { name: string; cidr: string; bssid: string }
+
+/** Adds a network, or edits a saved one. One button fills in everything this device can read about the WiFi it is on. */
+function NetworkForm({ initial, submitLabel, onSave, onCancel }: { initial: Net; submitLabel: string; onSave: (n: Net) => Promise<unknown>; onCancel?: () => void }) {
+  const id = useId()
+  const [f, setF] = useState(initial)
+  const [err, setErr] = useState('')
+  const [found, setFound] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function useCurrent() {
+    setErr(''); setFound(''); setBusy(true)
+    const app = window.AndroidWifi
+    const bssid = wifiBssid()
+    const problems: string[] = []
+    let ip: string | undefined
+    // On mobile data or a VPN the IP is not the office's. Browsers and older apps cannot tell.
+    if (app?.internetViaWifi && !internetViaWifi()) problems.push('The IP was not filled in, because this phone is not using WiFi for its internet (mobile data or a VPN).')
+    else try { ip = (await get<{ ip: string }>('/api/hr/networks/my-ip')).ip } catch (e: any) { problems.push(e.message) }
+    if (app && !bssid) problems.push(wifiHint() ?? 'Could not read the WiFi address (BSSID).')
+    if (ip || bssid) {
+      setF(x => ({ name: x.name || 'Office WiFi', cidr: ip ?? x.cidr, bssid: bssid ?? x.bssid }))
+      setFound(ip && bssid ? 'IP and BSSID filled in.' : bssid ? 'BSSID filled in.' : app ? 'IP filled in.' : 'IP filled in. To fill in the BSSID too, open this page in the Android app on the office WiFi.')
+    }
+    setErr(problems.join(' ')); setBusy(false)
+  }
+
+  async function submit(e: FormEvent) {
+    e.preventDefault(); setErr(''); setBusy(true)
+    try { await onSave(f) } catch (e: any) { setErr(e.message); setBusy(false) }
+  }
+
+  return (
+    <form className="lh-form lc-add" onSubmit={submit}>
+      <button type="button" className="lc-here" onClick={useCurrent} disabled={busy}><IWifi size={20} />Use my current network</button>
+      <div className="grid">
+        <div><label htmlFor={id + 'n'}>Name</label><input id={id + 'n'} value={f.name} maxLength={120} onChange={e => setF({ ...f, name: e.target.value })} required placeholder="e.g. Office WiFi" /></div>
+        <div><label htmlFor={id + 'c'}>Public IP, range or DDNS hostname</label><input id={id + 'c'} value={f.cidr} maxLength={64} placeholder="203.0.113.7, 203.0.113.0/24 or office.ddns.net" onChange={e => setF({ ...f, cidr: e.target.value })} /></div>
+        <div><label htmlFor={id + 'b'}>Access point BSSID (Android app)</label><input id={id + 'b'} value={f.bssid} maxLength={17} placeholder="aa:bb:cc:dd:ee:ff" onChange={e => setF({ ...f, bssid: e.target.value })} /></div>
+      </div>
+      {found && <div className="msg" role="status">{found}</div>}
+      {err && <div className="err" role="alert">{err}</div>}
+      <p className="lc-btns"><button className="btn" disabled={busy}>{submitLabel}</button>
+        {onCancel && <button type="button" className="btn ghost" disabled={busy} onClick={onCancel}>Cancel</button>}</p>
+    </form>
+  )
+}
+
 export function Networks() {
   const { data, reload } = useLoad<any[]>('/api/hr/networks')
-  const [f, setF] = useState({ name: '', cidr: '', bssid: '' })
-  const [err, setErr] = useState('')
   const [open, setOpen] = useState(false)
+  const [editing, setEditing] = useState<number | null>(null)
   const [help, setHelp] = useState(false)
-  const useMine = async () => { try { const r = await get<{ ip: string }>('/api/hr/networks/my-ip'); setF(x => ({ ...x, cidr: r.ip, name: x.name || 'Office WiFi' })) } catch (e: any) { setErr(e.message) } }
-  async function add(e: FormEvent) {
-    e.preventDefault(); setErr('')
-    try { await post('/api/hr/networks', f); setF({ name: '', cidr: '', bssid: '' }); setOpen(false); reload() } catch (e: any) { setErr(e.message) }
-  }
   const active = data?.filter(n => n.active).length ?? 0
   return (<>
     <div className="lh-stats">
@@ -165,32 +208,24 @@ export function Networks() {
 
     <section className="lh-sec">
       <div className="lh-sec-h"><div><h3>Office WiFi</h3><p>The check uses the office's public IP address (the router's).</p></div>
-        <button className="lh-add" onClick={() => setOpen(o => !o)}>{open ? 'Close' : '+ Add network'}</button></div>
+        <button className="lh-add" onClick={() => { setEditing(null); setOpen(o => !o) }}>{open ? 'Close' : '+ Add network'}</button></div>
       <button className="lc-how" onClick={() => setHelp(h => !h)}>{help ? 'Hide' : 'How does this work?'}</button>
-      {help && <div className="ap-note"><IAlert size={18} /><p>Browsers cannot read the WiFi name, so open this page <b>while connected to the office WiFi</b> and press “Use my current network”. The Android app can also match the access point (BSSID), which stays the same when your public IP changes. Once a BSSID is added, the public IP is updated automatically when someone punches from the app on that WiFi with every check passed.</p></div>}
-      {open && <form className="lh-form lc-add" onSubmit={add}>
-        <button type="button" className="lc-here" onClick={useMine}><IWifi size={20} />Use my current network</button>
-        {window.AndroidWifi && <button type="button" className="lc-here" onClick={() => {
-          const b = wifiBssid()
-          if (b) setF(x => ({ ...x, bssid: b, name: x.name || 'Office WiFi' })); else setErr(wifiHint() ?? 'Could not read the WiFi address.')
-        }}><IWifi size={20} />Use this phone's WiFi address (BSSID)</button>}
-        <div className="grid">
-          <div><label htmlFor="location-f5">Name</label><input id="location-f5" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} required placeholder="e.g. Office WiFi" /></div>
-          <div><label htmlFor="location-f6">Public IP, range or DDNS hostname</label><input id="location-f6" value={f.cidr} placeholder="203.0.113.7, 203.0.113.0/24 or office.ddns.net" onChange={e => setF({ ...f, cidr: e.target.value })} /></div>
-          <div><label htmlFor="location-f7">Access point BSSID (Android app)</label><input id="location-f7" value={f.bssid} placeholder="aa:bb:cc:dd:ee:ff" onChange={e => setF({ ...f, bssid: e.target.value })} /></div>
-        </div>
-        {err && <div className="err">{err}</div>}
-        <p style={{ marginBottom: 0 }}><button className="btn">Add network</button></p>
-      </form>}
+      {help && <div className="ap-note"><IAlert size={18} /><p>Browsers cannot read the WiFi name, so open this page <b>while connected to the office WiFi</b> and press “Use my current network”. In the Android app the same button also fills in the access point (BSSID), which stays the same when your public IP changes. Once a BSSID is added, the public IP is updated automatically when someone punches from the app on that WiFi with every check passed.</p></div>}
+      {open && <NetworkForm initial={{ name: '', cidr: '', bssid: '' }} submitLabel="Add network"
+        onSave={async n => { await post('/api/hr/networks', n); setOpen(false); reload() }} />}
       {data?.length === 0 && !open && <div className="lh-empty"><IWifi size={34} /><b>No networks yet</b><small>Add your office WiFi to flag punches from elsewhere.</small></div>}
       <div className="lh-types">
-        {data?.map(n => (
+        {data?.map(n => editing === n.id
+          ? <NetworkForm key={n.id} initial={{ name: n.name, cidr: n.cidr ?? '', bssid: n.bssid ?? '' }} submitLabel="Save changes" onCancel={() => setEditing(null)}
+              onSave={async x => { await put(`/api/hr/networks/${n.id}`, x); setEditing(null); reload() }} />
+          : (
           <div key={n.id} className={`lh-type lc-card${n.active ? '' : ' off'}`}>
             <div className="lh-type-top"><span className="lh-ic"><IWifi size={24} /></span><div className="lh-type-name"><b className="lc-nm">{n.name}</b><small>{n.active ? (n.expired ? 'Expired · not seen at the office for 3 days' : n.learned ? 'Checking · learned automatically' : 'Checking this network') : 'Not checked'}</small></div></div>
             <div className="lc-kv"><small>IP / range</small><b>{n.cidr ?? '—'}</b></div>
             <div className="lc-kv"><small>BSSID</small><b>{n.bssid ?? '—'}</b></div>
             <div className="lh-toggles">
               <Toggle on={n.active} onLabel="Active" offLabel="Off" onClick={async () => { await put(`/api/hr/networks/${n.id}`, { active: !n.active }); reload() }} />
+              <button className="lc-edit" aria-label={`Edit ${n.name}`} onClick={() => { setOpen(false); setEditing(n.id) }}><IEdit size={16} />Edit</button>
               <button className="lc-del" onClick={async () => { if (confirm(`Delete ${n.name}?`)) { await del(`/api/hr/networks/${n.id}`); reload() } }}><ITrash size={16} />Delete</button>
             </div>
           </div>))}

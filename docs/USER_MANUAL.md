@@ -227,7 +227,7 @@ Deactivating stops sign-in and punching but keeps all history. Click **Save chan
 ![Office WiFi.](images/33_wifi.png)
 
 - **Locations**: add office places with a **radius**. A mobile or kiosk punch must be within the radius of an active location (distance minus GPS accuracy, capped at 250 m, within radius + 20 m). **No locations = location is not checked.**
-- **WiFi**: the check compares the request's public IP with the office networks you list. **Open the console on the office WiFi and press “Use my current network.”** No active networks = WiFi is not checked. Behind a reverse proxy, the server needs `APP_TRUST_PROXY=true`.
+- **WiFi**: the check compares the request's public IP with the office networks you list. **Open the console on the office WiFi and press “Use my current network.”** In the Android app the same button also fills in the WiFi's own address (BSSID). Press **Edit** on a saved network to change it. No active networks = WiFi is not checked. Behind a reverse proxy, the server needs `APP_TRUST_PROXY=true`.
 
 ### 4.7 Devices / Kiosks
 

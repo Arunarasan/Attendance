@@ -153,9 +153,11 @@ public class HrController {
     @GetMapping("/networks") public List<NetworkService.Net> networks() { return networks.list(); }
     @GetMapping("/networks/my-ip") public Map<String, String> myIp(jakarta.servlet.http.HttpServletRequest req) { return Map.of("ip", clientIp.of(req)); }
     @PostMapping("/networks") public Map<String, String> addNetwork(@RequestBody NetworkBody b) { networks.add(b.name(), b.cidr(), b.bssid()); return Map.of("status", "CREATED"); }
-    @PutMapping("/networks/{id}") public Map<String, String> toggleNetwork(@PathVariable long id, @RequestBody NetworkBody b) {
-        if (b.active() == null) throw ApiException.bad("active is required");
-        networks.setActive(id, b.active());
+    /** With a name: replaces the name and both addresses. With active: switches the check on or off. */
+    @PutMapping("/networks/{id}") public Map<String, String> updateNetwork(@PathVariable long id, @RequestBody NetworkBody b) {
+        if (b.name() == null && b.active() == null) throw ApiException.bad("name or active is required");
+        if (b.name() != null) networks.update(id, b.name(), b.cidr(), b.bssid());
+        if (b.active() != null) networks.setActive(id, b.active());
         return Map.of("status", "UPDATED");
     }
     @DeleteMapping("/networks/{id}") public Map<String, String> deleteNetwork(@PathVariable long id) { networks.delete(id); return Map.of("status", "DELETED"); }
