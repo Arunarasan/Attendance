@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import { downloadXlsx, xlsxBytes } from './xlsx'
+import { downloadXlsx, tableSheet, xlsxBytes } from './xlsx'
 
 describe('xlsxBytes', () => {
-  const text = new TextDecoder().decode(xlsxBytes('Register 2026-11', [['Name', 'Hours'], ['=A & <B>', 7.5]]))
+  const text = new TextDecoder().decode(xlsxBytes([tableSheet('Register 2026-11', [['Name', 'Hours'], ['=A & <B>', 7.5]])]))
 
   it('is a zip holding a workbook and one sheet', () => {
     expect(text.startsWith('PK')).toBe(true)
@@ -19,7 +19,7 @@ describe('xlsxBytes', () => {
   it('hands the file to the Android app when it can save', () => {
     const save = vi.fn()
     vi.stubGlobal('window', { AndroidFiles: { save } })
-    downloadXlsx('a.xlsx', 'x', [['Name']])
+    downloadXlsx('a.xlsx', [tableSheet('x', [['Name']])])
     vi.unstubAllGlobals()
     const [name, type, base64] = save.mock.calls[0]
     expect(name).toBe('a.xlsx')
@@ -28,7 +28,7 @@ describe('xlsxBytes', () => {
   })
 
   it('names columns past Z', () => {
-    const wide = new TextDecoder().decode(xlsxBytes('x', [Array.from({ length: 28 }, (_, i) => i)]))
+    const wide = new TextDecoder().decode(xlsxBytes([{ name: 'x', rows: [Array.from({ length: 28 }, (_, i) => i)] }]))
     expect(wide).toContain('r="AB1"')
   })
 })

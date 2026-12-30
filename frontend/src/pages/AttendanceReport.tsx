@@ -1,28 +1,16 @@
 import { Fragment, useEffect, useState } from 'react'
 import { fmtHours, fmtTime, get, today } from '../lib/api'
 import '../lib/deviceKey'
-import { downloadXlsx } from '../lib/xlsx'
+import { downloadXlsx, tableSheet } from '../lib/xlsx'
+import { Cell, downloadRegister, hours, mark, monthLabel, NAME, Report, Session } from './registerExcel'
 import './attendanceReport.css'
 
-type Session = { clockIn: string; clockOut: string | null; minutes: number | null; approvalStatus: string; expired?: boolean }
-type Cell = { sessions: Session[]; date: string; status: string; checkIn: string | null; checkOut: string | null; workedMinutes: number; overtimeMinutes: number; note: string | null }
-type Line = { id: number; name: string; code: string; active: boolean; cells: Cell[]; present: number; noCheckout: number; leave: number; holiday: number; weeklyOff: number; absent: number; workedMinutes: number; overtimeMinutes: number }
-export type Report = { month: string; days: string[]; employees: Line[] }
-
-const NAME: Record<string, string> = { P: 'Present', N: 'No check-out', L: 'Leave', H: 'Holiday', W: 'Weekly off', A: 'Absent', F: '', B: 'Not joined yet' }
 const listed = (c: Cell) => c.status !== 'F' && c.status !== 'B'
-const mark = (c: Cell) => c.status === 'F' || c.status === 'B' ? '' : c.status === 'N' ? 'P*' : c.status
 export const shiftMonth = (m: string, n: number) => { const [y, mo] = m.split('-').map(Number); const d = new Date(y, mo - 1 + n, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` }
-export const monthLabel = (m: string) => new Date(m + '-01T00:00').toLocaleDateString([], { month: 'long', year: 'numeric' })
 const dayLabel = (d: string) => new Date(d + 'T00:00').toLocaleDateString([], { weekday: 'short', day: '2-digit', month: 'short' })
 const approval = (s: Session) => s.approvalStatus === 'APPROVED' ? 'Approved' : 'Waiting approval'
-const hours = (minutes: number) => Math.round(minutes / 60 * 100) / 100
 // Older versions of the Android app cannot save files.
 const oldApp = () => !!window.AndroidKeystore && !window.AndroidFiles
-
-/** The company register as spreadsheet rows. */
-export const registerRows = (data: Report, lines: Line[]) => [['Employee ID', 'Name', ...data.days.map(d => d.slice(8)), 'Present', 'Leave', 'Holiday', 'Weekly off', 'Absent', 'Worked hours', 'Overtime hours'],
-  ...lines.map(l => [l.code, l.name, ...l.cells.map(mark), l.present + l.noCheckout, l.leave, l.holiday, l.weeklyOff, l.absent, hours(l.workedMinutes), hours(l.overtimeMinutes)])]
 
 /** employeeId omitted = the whole-company monthly register; given = that employee's day-by-day report. */
 export default function AttendanceReport({ employeeId }: { employeeId?: number }) {
@@ -41,13 +29,13 @@ export default function AttendanceReport({ employeeId }: { employeeId?: number }
     if (!data) return
     if (employeeId) {
       const l = data.employees[0]
-      downloadXlsx(`attendance-${l.code}-${month}.xlsx`, `${l.code} ${month}`, [['Date', 'Status', 'Sessions', 'Session no', 'In', 'Out', 'Session hours', 'Approval', 'Day hours', 'Overtime hours', 'Note'],
+      downloadXlsx(`attendance-${l.code}-${month}.xlsx`, [tableSheet(`${l.code} ${month}`, [['Date', 'Status', 'Sessions', 'Session no', 'In', 'Out', 'Session hours', 'Approval', 'Day hours', 'Overtime hours', 'Note'],
         // One row per session. Day totals sit on the day's first row only, so the columns still add up.
         ...l.cells.filter(listed).flatMap(c => (c.sessions.length ? c.sessions : [null]).map((s, i) => [
           c.date, NAME[c.status], i === 0 ? c.sessions.length : '', s ? i + 1 : '', s ? fmtTime(s.clockIn) : '', s?.clockOut ? fmtTime(s.clockOut) : '',
-          s?.minutes != null ? hours(s.minutes) : '', s ? approval(s) : '', i === 0 ? hours(c.workedMinutes) : '', i === 0 ? hours(c.overtimeMinutes) : '', [c.note, s?.expired && 'Did not punch again in time'].filter(Boolean).join('; ')]))])
+          s?.minutes != null ? hours(s.minutes) : '', s ? approval(s) : '', i === 0 ? hours(c.workedMinutes) : '', i === 0 ? hours(c.overtimeMinutes) : '', [c.note, s?.expired && 'Did not punch again in time'].filter(Boolean).join('; ')]))])])
     } else {
-      downloadXlsx(`attendance-register-${month}.xlsx`, `Register ${month}`, registerRows(data, lines))
+      downloadRegister(data, lines)
     }
   }
 

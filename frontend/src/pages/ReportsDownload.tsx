@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { get, today } from '../lib/api'
-import { downloadXlsx } from '../lib/xlsx'
-import { monthLabel, registerRows, Report, shiftMonth } from './AttendanceReport'
+import { shiftMonth } from './AttendanceReport'
+import { downloadRegister, monthLabel, Report } from './registerExcel'
 
-async function downloadRegister(month: string, cancelled: () => boolean = () => false) {
+async function fetchAndDownload(month: string, cancelled: () => boolean = () => false) {
   const data = await get<Report>(`/api/hr/attendance/report?month=${month}`)
-  if (!cancelled()) downloadXlsx(`attendance-register-${month}.xlsx`, `Register ${month}`, registerRows(data, data.employees))
+  if (!cancelled()) await downloadRegister(data, data.employees, cancelled)
 }
 
 /** The one-tap page for a phone's Home screen: opening it downloads this month's attendance register. */
@@ -19,7 +19,7 @@ export default function ReportsDownload({ onLogout }: { onLogout: () => void }) 
 
   const run = (m: string, cancelled?: () => boolean) => {
     setMonth(m); setState('busy'); setErr('')
-    downloadRegister(m, cancelled)
+    fetchAndDownload(m, cancelled)
       .then(() => { if (!cancelled?.()) setState('done') })
       .catch(e => { if (!cancelled?.()) { setErr(e.message); setState('failed') } })
   }
