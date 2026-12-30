@@ -44,8 +44,19 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
+      # Maven Central sometimes refuses shared build servers (429), so try up to three times, the second time from Google's
+      # mirror. No tests run in this step, so a retry cannot hide a failing one.
       - name: Package
-        run: mvn -B -f backend/pom.xml -DskipTests package
+        run: |
+          echo '<settings><mirrors><mirror><id>gcs-central</id><mirrorOf>central</mirrorOf><url>https://maven-central.storage-download.googleapis.com/maven2/</url></mirror></mirrors></settings>' > "$RUNNER_TEMP/mirror.xml"
+          for i in 1 2 3; do
+            if [ "$i" -eq 2 ]; then settings=(-s "$RUNNER_TEMP/mirror.xml"); else settings=(); fi
+            # -U: look again for files the last attempt could not download.
+            if mvn -B -U "${settings[@]}" -f backend/pom.xml -DskipTests package; then exit 0; fi
+            echo "Attempt $i failed"
+            if [ "$i" -lt 3 ]; then sleep $((i * 15)); fi
+          done
+          exit 1
       # The audit found problems that only exist on MySQL (an H2-only migration, a payroll race, a deadlock),
       # so every change must at least migrate a fresh MySQL database and answer the health check.
       - name: Start on MySQL and check health
