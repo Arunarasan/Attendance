@@ -16,7 +16,7 @@ export default function EmployeeDrawer({ emp, meId, onClose, onChanged, toast }:
   const [p, setP] = useState({
     name: emp.name, employeeCode: emp.employeeCode, email: emp.email ?? '', phone: emp.phone ?? '', role: emp.role,
     attendanceMethod: emp.attendanceMethod, deviceBindingMode: emp.deviceBindingMode ?? '',
-    hourlyRate: String(emp.hourlyRate ?? 0), baseSalary: String(emp.baseSalary ?? 0),
+    hourlyRate: String(emp.hourlyRate ?? 0), baseSalary: String(emp.baseSalary ?? 0), joinedOn: emp.joinedOn ?? '',
   })
   const [pw, setPw] = useState('')
   const [showPw, setShowPw] = useState(false)
@@ -36,7 +36,7 @@ export default function EmployeeDrawer({ emp, meId, onClose, onChanged, toast }:
   const dirty = (Object.keys(p) as (keyof typeof p)[]).some(k => p[k] !== ({
     name: emp.name, employeeCode: emp.employeeCode, email: emp.email ?? '', phone: emp.phone ?? '', role: emp.role,
     attendanceMethod: emp.attendanceMethod, deviceBindingMode: emp.deviceBindingMode ?? '',
-    hourlyRate: String(emp.hourlyRate ?? 0), baseSalary: String(emp.baseSalary ?? 0),
+    hourlyRate: String(emp.hourlyRate ?? 0), baseSalary: String(emp.baseSalary ?? 0), joinedOn: emp.joinedOn ?? '',
   })[k]) || pw !== ''
   const idChanged = p.employeeCode.trim() !== emp.employeeCode || p.email.trim().toLowerCase() !== (emp.email ?? '').toLowerCase() || p.phone.replace(/\D/g, '') !== (emp.phone ?? '').replace(/\D/g, '')
 
@@ -47,6 +47,7 @@ export default function EmployeeDrawer({ emp, meId, onClose, onChanged, toast }:
   if (p.phone && p.phone.replace(/\D/g, '').length < 7) errors.phone = 'At least 7 digits'
   if (Number(p.hourlyRate) < 0) errors.hourlyRate = 'Cannot be negative'
   if (Number(p.baseSalary) < 0) errors.baseSalary = 'Cannot be negative'
+  if (!p.joinedOn && emp.joinedOn) errors.joinedOn = 'Required'
   if (pw && pw.length < 8) errors.password = 'At least 8 characters'
 
   const close = () => { if (dirty) setLeaveAsk(true); else onClose() }
@@ -62,6 +63,7 @@ export default function EmployeeDrawer({ emp, meId, onClose, onChanged, toast }:
         hourlyRate: Number(p.hourlyRate), baseSalary: Number(p.baseSalary),
       }
       if (p.deviceBindingMode) body.deviceBindingMode = p.deviceBindingMode
+      if (p.joinedOn) body.joinedOn = p.joinedOn
       if (pw) body.password = pw
       await put(`/api/hr/employees/${emp.id}`, body)
       setPw(''); toast(`Saved ${p.name.trim()}`); onChanged(); onClose()
@@ -102,6 +104,7 @@ export default function EmployeeDrawer({ emp, meId, onClose, onChanged, toast }:
         <Field label="Employee ID" error={errors.employeeCode}><input className={errors.employeeCode ? 'bad' : ''} value={p.employeeCode} onChange={set('employeeCode')} /></Field>
         <Field label="Phone" error={errors.phone}><input type="tel" className={errors.phone ? 'bad' : ''} value={p.phone} onChange={set('phone')} /></Field>
         <Field label="Email" error={errors.email} className="full"><input type="email" className={errors.email ? 'bad' : ''} value={p.email} onChange={set('email')} /></Field>
+        <Field label="Joining date" error={errors.joinedOn} hint={emp.joinedOn ? 'Pay and absences count from this day' : 'Not set: pay and absences count from their first day in the app'} className="full"><input type="date" className={errors.joinedOn ? 'bad' : ''} value={p.joinedOn} onChange={set('joinedOn')} /></Field>
         {idChanged && <div className="hint full">Employee ID, email and phone are part of the sign-in. Tell {emp.name.split(' ')[0]} if you change them.</div>}
         <Field label="Role" hint={self ? 'You cannot change your own role' : undefined}>
           <select value={p.role} onChange={set('role')} disabled={self}><option>EMPLOYEE</option><option>HR</option><option>ADMIN</option></select></Field>

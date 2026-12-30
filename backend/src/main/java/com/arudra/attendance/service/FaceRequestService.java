@@ -96,8 +96,9 @@ public class FaceRequestService {
                 .orElseThrow(() -> ApiException.notFound("Request"));
     }
 
+    /** Locks the request until the decision is saved, so two people deciding at once cannot both succeed. */
     private Req load(long id) {
-        return db.sql("SELECT id, employee_id, action, requested_at, latitude, longitude, accuracy_meters, status FROM face_requests WHERE id = ?")
+        return db.sql("SELECT id, employee_id, action, requested_at, latitude, longitude, accuracy_meters, status FROM face_requests WHERE id = ? FOR UPDATE")
                 .param(id).query(Req.class).optional().orElseThrow(() -> ApiException.notFound("Request"));
     }
 
@@ -108,23 +109,35 @@ public class FaceRequestService {
         if (!"PENDING".equals(r.status())) throw ApiException.conflict("Already decided");
         time.lockEmployee(r.employeeId());
         LocalDateTime at = r.requestedAt();
+        if ("IN".equals(r.action())) time.repunchApproved(r.employeeId(), at, hrId);
         M.Session open = time.openSession(r.employeeId(), at.toLocalDate());   // the day the request was made
         if ("IN".equals(r.action())) {
             if (open != null) throw ApiException.conflict("They are already clocked in. Reject this request, or fix the existing session.");
+            boolean later = time.sessionsFor(r.employeeId(), at.toLocalDate(), at.toLocalDate()).stream()
+                    .anyMatch(s -> !"REJECTED".equals(s.approvalStatus()) && s.clockOut() != null && s.clockOut().isAfter(at));
+            if (later) throw ApiException.conflict("They already have a punch covering or after this time. Reject this request, and use Fix a time if their check-in is wrong.");
             db.sql("""
                     INSERT INTO attendance_sessions (employee_id, work_date, clock_in, source, verification_method, verified, flagged,
-                      latitude, longitude, accuracy_meters, approval_status, approved_by, approved_at)
-                    VALUES (?,?,?,'FACE_REQUEST','HR_PHOTO',TRUE,FALSE,?,?,?,'APPROVED',?,?)""")
+                      latitude, longitude, accuracy_meters, approval_status, approved_by, approved_at, expires_at)
+                    VALUES (?,?,?,'FACE_REQUEST','HR_PHOTO',TRUE,FALSE,?,?,?,'APPROVED',?,?,?)""")
                     .param(r.employeeId()).param(at.toLocalDate()).param(at).param(r.latitude()).param(r.longitude()).param(r.accuracyMeters())
-                    .param(hrId).param(time.now()).update();
+                    .param(hrId).param(time.now()).param(time.expiryFor(at)).update();
             time.recompute(r.employeeId(), at.toLocalDate());
         } else {
+            M.Session ended = open == null ? time.lastExpired(r.employeeId(), at.toLocalDate()) : null;
+            if (ended != null) throw ApiException.conflict("Their punch already ended at " + TimeService.hhmm(ended.clockOut()) + " because they did not punch again. Use Fix a time.");
             if (open == null) throw ApiException.conflict("They are not clocked in, so there is nothing to clock out.");
             if (!at.isAfter(open.clockIn())) throw ApiException.conflict("The request is earlier than the clock-in. Use Fix a time.");
             if (Duration.between(open.clockIn(), at).toHours() > 24) throw ApiException.conflict("That session is over 24 hours long. Use Fix a time.");
             int extraBreak = open.breakStarted() != null ? (int) Math.max(0, Duration.between(open.breakStarted(), at).toMinutes()) : 0;
             db.sql("UPDATE attendance_sessions SET clock_out = ?, break_started = NULL, break_minutes = break_minutes + ? WHERE id = ?")
                     .param(at).param(extraBreak).param(open.id()).update();
+            // Only the missing check-out kept it waiting, and this answers it. A check-in that failed a check still needs HR.
+            if ("PENDING".equals(open.approvalStatus()) && open.flagReason() != null && open.flagReason().endsWith(TimeService.NO_CHECK_OUT)) {
+                String rest = open.flagReason().substring(0, open.flagReason().length() - TimeService.NO_CHECK_OUT.length()).replaceFirst("; $", "");
+                db.sql("UPDATE attendance_sessions SET approval_status = 'APPROVED', approved_by = ?, approved_at = ?, flagged = ?, verified = ?, flag_reason = ? WHERE id = ?")
+                        .param(hrId).param(time.now()).param(!rest.isEmpty()).param(rest.isEmpty()).param(rest.isEmpty() ? null : rest).param(open.id()).update();
+            }
             time.recompute(open.employeeId(), open.workDate());
         }
         db.sql("UPDATE face_requests SET status = 'APPROVED', decided_by = ?, decided_at = ? WHERE id = ?").param(hrId).param(time.now()).param(id).update();

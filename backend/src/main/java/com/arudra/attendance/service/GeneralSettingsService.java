@@ -12,11 +12,13 @@ import java.util.regex.Pattern;
 public class GeneralSettingsService {
     public record General(String companyName, String legalName, String companyAddress, String addressLine2, String city, String state, String pincode,
                           String companyPhone, String companyEmail, String website, String gstin, String pan, String defaultLanguage,
-                          int geoGraceMeters, int maxAccuracyMarginMeters, int kioskMinGapSeconds, boolean phoneFaceRequired, String onCheckFail) {}
+                          int geoGraceMeters, int maxAccuracyMarginMeters, int kioskMinGapSeconds, boolean phoneFaceRequired, String onCheckFail,
+                          int punchValidHours, int repunchWindowMinutes) {}
 
     public record Input(String companyName, String legalName, String companyAddress, String addressLine2, String city, String state, String pincode,
                         String companyPhone, String companyEmail, String website, String gstin, String pan, String defaultLanguage,
-                        Integer geoGraceMeters, Integer maxAccuracyMarginMeters, Integer kioskMinGapSeconds, Boolean phoneFaceRequired, String onCheckFail) {}
+                        Integer geoGraceMeters, Integer maxAccuracyMarginMeters, Integer kioskMinGapSeconds, Boolean phoneFaceRequired, String onCheckFail,
+                        Integer punchValidHours, Integer repunchWindowMinutes) {}
 
     private static final Pattern EMAIL = Pattern.compile("^[^@ ]+@[^@ ]+[.][^@ ]+$");
     private static final Pattern GSTIN = Pattern.compile("^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$");
@@ -37,7 +39,7 @@ public class GeneralSettingsService {
     public General get() {
         General g = cached;
         if (g == null || System.currentTimeMillis() - loadedAt > TTL_MS) {
-            g = db.sql("SELECT company_name, legal_name, company_address, address_line2, city, state, pincode, company_phone, company_email, website, gstin, pan, default_language, "
+            g = db.sql("SELECT company_name, legal_name, company_address, address_line2, city, state, pincode, company_phone, company_email, website, gstin, pan, default_language, punch_valid_hours, repunch_window_minutes, "
                             + "COALESCE(geo_grace_meters, ?) AS geo_grace_meters, COALESCE(max_accuracy_margin_meters, ?) AS max_accuracy_margin_meters, "
                             + "COALESCE(kiosk_min_gap_seconds, ?) AS kiosk_min_gap_seconds, COALESCE(phone_face_required, ?) AS phone_face_required, COALESCE(on_check_fail, ?) AS on_check_fail FROM general_settings WHERE id = 1")
                     .param(cfg.geoGraceMeters()).param(cfg.maxAccuracyMarginMeters()).param(cfg.kioskMinGapSeconds()).param(cfg.phoneFaceRequired()).param(cfg.onCheckFail() == null || cfg.onCheckFail().isBlank() ? "ASK" : cfg.onCheckFail())
@@ -79,10 +81,14 @@ public class GeneralSettingsService {
         boolean face = in.phoneFaceRequired() == null ? c.phoneFaceRequired() : in.phoneFaceRequired();
         String onFail = in.onCheckFail() == null ? c.onCheckFail() : in.onCheckFail().trim().toUpperCase();
         if (!onFail.equals("ASK") && !onFail.equals("BLOCK") && !onFail.equals("FLAG")) throw ApiException.bad("When a check fails must be ASK, BLOCK or FLAG");
+        int valid = in.punchValidHours() == null ? c.punchValidHours() : in.punchValidHours();
+        if (valid != 0 && (valid < 2 || valid > 16)) throw ApiException.bad("Punch valid for must be 0 (no limit) or between 2 and 16 hours");
+        int window = in.repunchWindowMinutes() == null ? c.repunchWindowMinutes() : in.repunchWindowMinutes();
+        if (window < 5 || window > 60) throw ApiException.bad("Time allowed to punch again must be between 5 and 60 minutes");
         db.sql("UPDATE general_settings SET company_name = ?, legal_name = ?, company_address = ?, address_line2 = ?, city = ?, state = ?, pincode = ?, company_phone = ?, company_email = ?, website = ?, gstin = ?, pan = ?, default_language = ?, "
-                        + "geo_grace_meters = ?, max_accuracy_margin_meters = ?, kiosk_min_gap_seconds = ?, phone_face_required = ?, on_check_fail = ? WHERE id = 1")
+                        + "geo_grace_meters = ?, max_accuracy_margin_meters = ?, kiosk_min_gap_seconds = ?, phone_face_required = ?, on_check_fail = ?, punch_valid_hours = ?, repunch_window_minutes = ? WHERE id = 1")
                 .param(name).param(legal).param(line1).param(line2).param(city).param(state).param(pin).param(phone).param(email).param(web).param(gstin).param(pan).param(lang)
-                .param(grace).param(acc).param(gap).param(face).param(onFail).update();
+                .param(grace).param(acc).param(gap).param(face).param(onFail).param(valid).param(window).update();
         cached = null;
         return get();
     }

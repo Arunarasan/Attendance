@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useState } from 'react'
 import { del, get, post, put } from '../lib/api'
 import { wifiBssid, wifiHint } from '../lib/deviceKey'
+import { getBestPosition } from '../lib/geo'
 import { ICheckCircle, IAlert, IPin, ISend } from '../components/icons'
 import { Svg } from '../components/icons'
 import './leaveHolidays.css'
@@ -28,10 +29,28 @@ function Toggle({ on, onLabel, offLabel, onClick }: { on: boolean; onLabel: stri
 
 const RADII = [50, 100, 200, 500]
 
+/** The office's own position is what every punch is measured from, so take longer over it than over a punch. */
+const officePosition = () => getBestPosition({ goodEnoughMeters: 8, acceptableMeters: 15, usualWaitMs: 12000, maxWaitMs: 25000 })
+const NO_FIX = 'Location unavailable. Allow location access, or type the coordinates.'
+/** Beyond this the office would be saved in the wrong place. */
+const VAGUE_METERS = 50
+const coord = (n: number) => n.toFixed(6)
+
 function LocationCard({ l, onSaved }: { l: any; onSaved: () => void }) {
   const [name, setName] = useState<string>(l.name)
   const [radius, setRadius] = useState<number>(l.radiusMeters)
   const [err, setErr] = useState('')
+  const [locating, setLocating] = useState(false)
+  const moveHere = async () => {
+    setErr(''); setLocating(true)
+    const p = await officePosition()
+    setLocating(false)
+    if (!p) { setErr('Location unavailable. Allow location access and try again.'); return }
+    const acc = Math.round(p.accuracy)
+    if (p.accuracy > VAGUE_METERS) { setErr(`GPS is only accurate to ${acc} m here, so the location was not changed. Use a phone, near a window or outside, and try again.`); return }
+    if (!confirm(`Move ${l.name} to where you are now? GPS accuracy: ${acc} m.`)) return
+    try { await put(`/api/hr/attendance/locations/${l.id}`, { latitude: Number(coord(p.lat)), longitude: Number(coord(p.lng)) }); onSaved() } catch (e: any) { setErr(e.message) }
+  }
   const dirty = name.trim() !== l.name || radius !== l.radiusMeters
   const save = async () => {
     setErr('')
@@ -57,6 +76,7 @@ function LocationCard({ l, onSaved }: { l: any; onSaved: () => void }) {
         <Toggle on={l.active} onLabel="Active" offLabel="Off" onClick={async () => { await put(`/api/hr/attendance/locations/${l.id}`, { active: !l.active }); onSaved() }} />
         <a className="lc-map" href={`https://www.google.com/maps?q=${l.latitude},${l.longitude}`} target="_blank" rel="noreferrer"><ISend size={14} />Open in Maps</a>
       </div>
+      <button type="button" className="lc-here" onClick={moveHere} disabled={locating}><IAim size={20} />{locating ? 'Finding you…' : 'Move to where I am now'}</button>
       {err && <div className="err">{err}</div>}
       {dirty && <button className="lh-save" onClick={save}>Save changes</button>}
     </div>
@@ -69,17 +89,20 @@ export function Locations() {
   const [err, setErr] = useState('')
   const [open, setOpen] = useState(false)
   const [locating, setLocating] = useState(false)
-  const here = () => {
-    setLocating(true); setErr('')
-    navigator.geolocation.getCurrentPosition(
-      p => { setF(x => ({ ...x, latitude: String(p.coords.latitude), longitude: String(p.coords.longitude) })); setLocating(false) },
-      () => { setErr('Location unavailable. Allow location access, or type the coordinates.'); setLocating(false) }, { enableHighAccuracy: true, timeout: 10000 })
+  const [accuracy, setAccuracy] = useState<number | null>(null)
+  const here = async () => {
+    setLocating(true); setErr(''); setAccuracy(null)
+    const p = await officePosition()
+    setLocating(false)
+    if (!p) { setErr(NO_FIX); return }
+    setAccuracy(Math.round(p.accuracy))
+    setF(x => ({ ...x, latitude: coord(p.lat), longitude: coord(p.lng) }))
   }
   async function add(e: FormEvent) {
     e.preventDefault(); setErr('')
     try {
       await post('/api/hr/attendance/locations', { name: f.name, latitude: Number(f.latitude), longitude: Number(f.longitude), radiusMeters: Number(f.radiusMeters) })
-      setF({ name: '', latitude: '', longitude: '', radiusMeters: '100' }); setOpen(false); reload()
+      setF({ name: '', latitude: '', longitude: '', radiusMeters: '100' }); setAccuracy(null); setOpen(false); reload()
     } catch (e: any) { setErr(e.message) }
   }
   const active = data?.filter(l => l.active).length ?? 0
@@ -104,11 +127,14 @@ export function Locations() {
           <div><label htmlFor="location-f3">Longitude</label><input id="location-f3" value={f.longitude} onChange={e => setF({ ...f, longitude: e.target.value })} required placeholder="77.59460" /></div>
           <div><label htmlFor="location-f4">Allowed distance (m)</label><input id="location-f4" type="number" min="10" value={f.radiusMeters} onChange={e => setF({ ...f, radiusMeters: e.target.value })} required /></div>
         </div>
+        {accuracy !== null && (accuracy > VAGUE_METERS
+          ? <div className="err">GPS is only accurate to {accuracy} m here, so the office may be saved in the wrong place. Use a phone, near a window or outside, and try again.</div>
+          : <div className="msg">Location found, accurate to {accuracy} m.</div>)}
         {err && <div className="err">{err}</div>}
         <p style={{ marginBottom: 0 }}><button className="btn">Add location</button></p>
       </form>}
       {data?.length === 0 && !open && <div className="lh-empty"><IPin size={34} /><b>No locations yet</b><small>Add your office to start checking where people punch from.</small></div>}
-      <div className="lh-types">{data?.map(l => <LocationCard key={`${l.id}-${l.name}-${l.radiusMeters}`} l={l} onSaved={reload} />)}</div>
+      <div className="lh-types">{data?.map(l => <LocationCard key={`${l.id}-${l.name}-${l.radiusMeters}-${l.latitude}-${l.longitude}`} l={l} onSaved={reload} />)}</div>
     </section>
   </>)
 }
@@ -141,7 +167,7 @@ export function Networks() {
       <div className="lh-sec-h"><div><h3>Office WiFi</h3><p>The check uses the office's public IP address (the router's).</p></div>
         <button className="lh-add" onClick={() => setOpen(o => !o)}>{open ? 'Close' : '+ Add network'}</button></div>
       <button className="lc-how" onClick={() => setHelp(h => !h)}>{help ? 'Hide' : 'How does this work?'}</button>
-      {help && <div className="ap-note"><IAlert size={18} /><p>Browsers cannot read the WiFi name, so open this page <b>while connected to the office WiFi</b> and press “Use my current network”. The Android app can also match the access point (BSSID).</p></div>}
+      {help && <div className="ap-note"><IAlert size={18} /><p>Browsers cannot read the WiFi name, so open this page <b>while connected to the office WiFi</b> and press “Use my current network”. The Android app can also match the access point (BSSID), which stays the same when your public IP changes. Once a BSSID is added, the public IP is updated automatically when someone punches from the app on that WiFi with every check passed.</p></div>}
       {open && <form className="lh-form lc-add" onSubmit={add}>
         <button type="button" className="lc-here" onClick={useMine}><IWifi size={20} />Use my current network</button>
         {window.AndroidWifi && <button type="button" className="lc-here" onClick={() => {
@@ -160,7 +186,7 @@ export function Networks() {
       <div className="lh-types">
         {data?.map(n => (
           <div key={n.id} className={`lh-type lc-card${n.active ? '' : ' off'}`}>
-            <div className="lh-type-top"><span className="lh-ic"><IWifi size={24} /></span><div className="lh-type-name"><b className="lc-nm">{n.name}</b><small>{n.active ? (n.learned ? 'Checking · learned automatically' : 'Checking this network') : 'Not checked'}</small></div></div>
+            <div className="lh-type-top"><span className="lh-ic"><IWifi size={24} /></span><div className="lh-type-name"><b className="lc-nm">{n.name}</b><small>{n.active ? (n.expired ? 'Expired · not seen at the office for 3 days' : n.learned ? 'Checking · learned automatically' : 'Checking this network') : 'Not checked'}</small></div></div>
             <div className="lc-kv"><small>IP / range</small><b>{n.cidr ?? '—'}</b></div>
             <div className="lc-kv"><small>BSSID</small><b>{n.bssid ?? '—'}</b></div>
             <div className="lh-toggles">

@@ -4,13 +4,14 @@ import '../lib/deviceKey'
 import { downloadXlsx } from '../lib/xlsx'
 import './attendanceReport.css'
 
-type Session = { clockIn: string; clockOut: string | null; minutes: number | null; approvalStatus: string }
+type Session = { clockIn: string; clockOut: string | null; minutes: number | null; approvalStatus: string; expired?: boolean }
 type Cell = { sessions: Session[]; date: string; status: string; checkIn: string | null; checkOut: string | null; workedMinutes: number; overtimeMinutes: number; note: string | null }
 type Line = { id: number; name: string; code: string; active: boolean; cells: Cell[]; present: number; noCheckout: number; leave: number; holiday: number; weeklyOff: number; absent: number; workedMinutes: number; overtimeMinutes: number }
 export type Report = { month: string; days: string[]; employees: Line[] }
 
-const NAME: Record<string, string> = { P: 'Present', N: 'No check-out', L: 'Leave', H: 'Holiday', W: 'Weekly off', A: 'Absent', F: '' }
-const mark = (c: Cell) => c.status === 'F' ? '' : c.status === 'N' ? 'P*' : c.status
+const NAME: Record<string, string> = { P: 'Present', N: 'No check-out', L: 'Leave', H: 'Holiday', W: 'Weekly off', A: 'Absent', F: '', B: 'Not joined yet' }
+const listed = (c: Cell) => c.status !== 'F' && c.status !== 'B'
+const mark = (c: Cell) => c.status === 'F' || c.status === 'B' ? '' : c.status === 'N' ? 'P*' : c.status
 export const shiftMonth = (m: string, n: number) => { const [y, mo] = m.split('-').map(Number); const d = new Date(y, mo - 1 + n, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` }
 export const monthLabel = (m: string) => new Date(m + '-01T00:00').toLocaleDateString([], { month: 'long', year: 'numeric' })
 const dayLabel = (d: string) => new Date(d + 'T00:00').toLocaleDateString([], { weekday: 'short', day: '2-digit', month: 'short' })
@@ -42,9 +43,9 @@ export default function AttendanceReport({ employeeId }: { employeeId?: number }
       const l = data.employees[0]
       downloadXlsx(`attendance-${l.code}-${month}.xlsx`, `${l.code} ${month}`, [['Date', 'Status', 'Sessions', 'Session no', 'In', 'Out', 'Session hours', 'Approval', 'Day hours', 'Overtime hours', 'Note'],
         // One row per session. Day totals sit on the day's first row only, so the columns still add up.
-        ...l.cells.filter(c => c.status !== 'F').flatMap(c => (c.sessions.length ? c.sessions : [null]).map((s, i) => [
+        ...l.cells.filter(listed).flatMap(c => (c.sessions.length ? c.sessions : [null]).map((s, i) => [
           c.date, NAME[c.status], i === 0 ? c.sessions.length : '', s ? i + 1 : '', s ? fmtTime(s.clockIn) : '', s?.clockOut ? fmtTime(s.clockOut) : '',
-          s?.minutes != null ? hours(s.minutes) : '', s ? approval(s) : '', i === 0 ? hours(c.workedMinutes) : '', i === 0 ? hours(c.overtimeMinutes) : '', c.note ?? '']))])
+          s?.minutes != null ? hours(s.minutes) : '', s ? approval(s) : '', i === 0 ? hours(c.workedMinutes) : '', i === 0 ? hours(c.overtimeMinutes) : '', [c.note, s?.expired && 'Did not punch again in time'].filter(Boolean).join('; ')]))])
     } else {
       downloadXlsx(`attendance-register-${month}.xlsx`, `Register ${month}`, registerRows(data, lines))
     }
@@ -72,12 +73,12 @@ export default function AttendanceReport({ employeeId }: { employeeId?: number }
         <div><b>{fmtHours(l.workedMinutes)}</b><small>Worked · {l.cells.reduce((n, c) => n + c.sessions.length, 0)} sessions{l.overtimeMinutes > 0 ? ` · OT ${fmtHours(l.overtimeMinutes)}` : ''}</small></div>
       </div>
       <table className="ar-days"><thead><tr><th>Date</th><th>Status</th><th>Sessions</th><th>In</th><th>Out</th><th>Hours</th></tr></thead>
-        <tbody>{l.cells.filter(c => c.status !== 'F').map(c => (<Fragment key={c.date}>
+        <tbody>{l.cells.filter(listed).map(c => (<Fragment key={c.date}>
           <tr><td>{dayLabel(c.date)}</td><td><span className={`ar-pill s${c.status}`}>{NAME[c.status]}{c.note ? ` (${c.note})` : ''}</span></td>
             <td>{c.sessions.length || ''}</td>
             <td>{c.checkIn ? fmtTime(c.checkIn) : '—'}</td><td>{c.checkOut ? fmtTime(c.checkOut) : '—'}</td><td>{c.checkIn ? fmtHours(c.workedMinutes) : ''}</td></tr>
-          {(c.sessions.length > 1 || c.sessions.some(s => s.approvalStatus !== 'APPROVED')) && c.sessions.map((s, i) => (
-            <tr key={i} className="ar-session"><td></td><td>Session {i + 1}{s.approvalStatus !== 'APPROVED' ? ` · ${approval(s)}` : ''}</td><td></td>
+          {(c.sessions.length > 1 || c.sessions.some(s => s.approvalStatus !== 'APPROVED' || s.expired)) && c.sessions.map((s, i) => (
+            <tr key={i} className="ar-session"><td></td><td>Session {i + 1}{s.approvalStatus !== 'APPROVED' ? ` · ${approval(s)}` : ''}{s.expired ? ' · Did not punch again' : ''}</td><td></td>
               <td>{fmtTime(s.clockIn)}</td><td>{s.clockOut ? fmtTime(s.clockOut) : '—'}</td><td>{s.minutes != null ? fmtHours(s.minutes) : ''}</td></tr>))}
         </Fragment>))}</tbody></table>
     </div>)

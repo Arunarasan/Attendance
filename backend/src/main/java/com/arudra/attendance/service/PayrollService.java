@@ -29,9 +29,11 @@ public class PayrollService {
     private final DeductionService deductions;
     private final PolicyService policies;
     private final DayRulesService days;
+    private final java.time.Clock clock;
 
     public PayrollService(JdbcClient db, SettingsService settings, CalendarService calendar, LeaveService leave, DeductionService deductions,
-                          PolicyService policies, DayRulesService days) {
+                          PolicyService policies, DayRulesService days, java.time.Clock clock) {
+        this.clock = clock;
         this.policies = policies;
         this.days = days;
         this.db = db;
@@ -130,9 +132,17 @@ public class PayrollService {
      */
     public static HoursCalc calculateMonthlyHours(BigDecimal baseSalary, BigDecimal allowances, int workingDays, int freeOffDays, int standardDailyHours,
                                                   int workedMinutes, int creditMinutes, BigDecimal overtimeMultiplier, boolean otEligible) {
+        return calculateMonthlyHours(baseSalary, allowances, workingDays, freeOffDays, standardDailyHours, workedMinutes, creditMinutes, overtimeMultiplier, otEligible, 1);
+    }
+
+    /** share is the part of the month the person was employed: a joiner gets that part of the salary for that part of the hours. */
+    static HoursCalc calculateMonthlyHours(BigDecimal fullSalary, BigDecimal fullAllowances, int workingDays, int freeOffDays, int standardDailyHours,
+                                           int workedMinutes, int creditMinutes, BigDecimal overtimeMultiplier, boolean otEligible, double share) {
         int requiredDays = Math.max(1, workingDays - Math.max(0, freeOffDays));
-        int requiredMin = requiredDays * standardDailyHours * 60;
-        BigDecimal rate = baseSalary.divide(BigDecimal.valueOf(requiredMin), 8, RoundingMode.HALF_UP).multiply(BigDecimal.valueOf(60));
+        int fullMin = requiredDays * standardDailyHours * 60;
+        int requiredMin = (int) Math.round(fullMin * share);
+        BigDecimal rate = fullSalary.divide(BigDecimal.valueOf(fullMin), 8, RoundingMode.HALF_UP).multiply(BigDecimal.valueOf(60));
+        BigDecimal baseSalary = part(fullSalary, share), allowances = part(fullAllowances, share);
         int counted = workedMinutes + creditMinutes;
         int diff = counted - requiredMin;
         BigDecimal shortHours = BigDecimal.ZERO, shortAmt = BigDecimal.ZERO, extraHours = BigDecimal.ZERO, extraAmt = BigDecimal.ZERO;
@@ -155,10 +165,14 @@ public class PayrollService {
         return baseSalary.add(allowances).multiply(frac).setScale(2, RoundingMode.HALF_UP);
     }
 
-    /** The first day of [ym] this person is expected to work: their joining day if they joined during that month, else day 1. */
-    private int firstExpectedDay(long employeeId, YearMonth ym) {
-        LocalDate joined = db.sql("SELECT CAST(created_at AS DATE) FROM employees WHERE id = ?").param(employeeId).query(LocalDate.class).optional().orElse(null);
-        return joined != null && YearMonth.from(joined).equals(ym) ? joined.getDayOfMonth() : 1;
+    private static BigDecimal part(BigDecimal amount, double share) {
+        return share >= 1 ? amount : amount.multiply(BigDecimal.valueOf(share)).setScale(2, RoundingMode.HALF_UP);
+    }
+
+    /** Without a joining date a monthly salary is cut on a guess, so HR is told which date was used. */
+    static String startWarning(CalendarService.Start start, String mode, double share) {
+        if (start.known() || share >= 1 || !"MONTHLY".equals(mode)) return null;
+        return "No joining date is set, so salary is counted only from " + start.date() + ", their first day in the app. If they joined earlier, set the joining date under Employees, Profile.";
     }
 
     /** Works out every active employee's pay for the month without saving anything. */
@@ -178,6 +192,7 @@ public class PayrollService {
         YearMonth ym;
         try { ym = YearMonth.parse(period); } catch (Exception e) { throw ApiException.bad("period must look like 2026-10"); }
         LocalDate from = ym.atDay(1), to = ym.atEndOfMonth();
+        if (from.isAfter(LocalDate.now(clock))) throw ApiException.bad("That month has not started yet, so there is nothing to pay");
         SettingsService.Settings st = settings.get();
         PolicyService.Policy pol = policies.get();
         List<M.DeductionRule> rules = deductions.rules();
@@ -189,10 +204,16 @@ public class PayrollService {
         for (M.Emp e : emps) {
             if (onlyEmployee != null && e.id() != onlyEmployee) continue;
             PolicyService.EmpPay ep = policies.empPay(e.id());
-            // each employee's own weekly off decides their working days and which holidays fall on a working day
-            int firstDay = firstExpectedDay(e.id(), ym);
-            int wd = workingDays(pol.workingDaysBasis(), ym, calendar.scheduledDaysIn(e.id(), ym, firstDay));
-            int holidayDays = calendar.paidHolidayWorkdays(e.id(), from, to);
+            CalendarService.Start start = calendar.start(e.id());
+            if (start.known() && start.date().isAfter(to)) continue;   // joined after this month
+            LocalDate employedFrom = start.date().isAfter(from) ? start.date() : from;
+            // Each employee's own weekly off decides their working days and which holidays fall on a working day.
+            int scheduled = calendar.scheduledDaysIn(e.id(), ym);
+            int wd = workingDays(pol.workingDaysBasis(), ym, scheduled);
+            // Someone who joined during the month is paid their part of it: a day's pay is always salary / the full month's working days.
+            int employedDays = employedFrom.isAfter(to) ? 0 : calendar.scheduledDaysIn(e.id(), ym, employedFrom.getDayOfMonth());
+            double share = scheduled == 0 ? 1 : (double) employedDays / scheduled;
+            int holidayDays = calendar.paidHolidayWorkdays(e.id(), employedFrom, to);
             String empMode = ep.payMode() != null ? ep.payMode() : mode;
             int worked = 0, ot = 0;
             for (Att a : db.sql("SELECT worked_minutes, overtime_minutes FROM attendance WHERE employee_id = ? AND work_date BETWEEN ? AND ?")
@@ -200,37 +221,39 @@ public class PayrollService {
                 worked += a.workedMinutes();
                 ot += ep.otEligible() ? effectiveOvertime(a.overtimeMinutes(), pol.otAfterMinutes(), pol.otDailyCapMinutes()) : 0;
             }
-            LeaveService.Days leaveDays = leave.leaveDays(e.id(), from, to);
+            LeaveService.Days leaveDays = leave.leaveDays(e.id(), employedFrom, to);
             double paidDays = leaveDays.paid() + holidayDays;
             int creditMinutes = (int) Math.round(paidDays * st.standardDailyHours() * 60);
 
             DayRulesService.Month dm = days.month(e.id(), ym);
             boolean byHours = "HOURS".equals(pol.shortfallMethod()) && "MONTHLY".equals(empMode);
             boolean lopApplied = !byHours && pol.lopEnabled() && "MONTHLY".equals(empMode);
+            BigDecimal allowances = "MONTHLY".equals(empMode) ? part(ep.allowances(), share) : ep.allowances();
             Calc c;
             BigDecimal lopAmt = BigDecimal.ZERO;
             HoursCalc hc = null;
             if (byHours) {
-                hc = calculateMonthlyHours(e.baseSalary(), ep.allowances(), wd, pol.freeOffDays(), st.standardDailyHours(), worked, creditMinutes, st.overtimeMultiplier(), ep.otEligible());
+                hc = calculateMonthlyHours(e.baseSalary(), ep.allowances(), wd, pol.freeOffDays(), st.standardDailyHours(), worked, creditMinutes, st.overtimeMultiplier(), ep.otEligible(), share);
                 c = new Calc(hours(worked), hc.extraHours(), hc.gross());
             } else if (lopApplied) {
-                c = calculateMonthlyLop(e.baseSalary(), ep.allowances(), dm.lopDays(), wd, ot, st.standardDailyHours(), st.overtimeMultiplier(), ep.otEligible());
+                c = calculateMonthlyLop(e.baseSalary(), ep.allowances(), dm.lopDays() + wd * (1 - share), wd, ot, st.standardDailyHours(), st.overtimeMultiplier(), ep.otEligible());
                 c = new Calc(hours(Math.max(0, worked - ot)), c.overtimeHours(), c.gross());
                 lopAmt = lopAmount(e.baseSalary(), ep.allowances(), dm.lopDays(), wd);
             } else {
                 c = calculate(empMode, worked - ot + creditMinutes, ot, e.hourlyRate(), e.baseSalary(), wd, st.standardDailyHours(), st.overtimeMultiplier());
-                c = new Calc(c.regularHours(), c.overtimeHours(), c.gross().add(ep.allowances()).setScale(2, RoundingMode.HALF_UP));
+                c = new Calc(c.regularHours(), c.overtimeHours(), c.gross().add(allowances).setScale(2, RoundingMode.HALF_UP));
             }
             DayRulesService.Score sc = days.score(e.id(), ym);
             BigDecimal bonus = pol.bonusMinScore() > 0 && sc.score() != null && sc.score() >= pol.bonusMinScore() ? pol.bonusAmount() : BigDecimal.ZERO;
             BigDecimal gross = c.gross().add(bonus).setScale(2, RoundingMode.HALF_UP);
             DeductionService.Applied ded = DeductionService.apply(rules, gross);
+            String warning = payWarning(e.hourlyRate(), e.baseSalary(), empMode, c.regularHours().add(c.overtimeHours()), creditMinutes > 0, gross);
             out.add(new Line(e.id(), e.name(), empMode, c.regularHours(), c.overtimeHours(), gross, ded.total(), ded.detail().isEmpty() ? null : ded.detail(),
                     gross.subtract(ded.total()), leaveDays.paid(), leaveDays.unpaid(), holidayDays, hours(creditMinutes),
-                    BigDecimal.valueOf(lopApplied ? dm.lopDays() : 0).setScale(1, RoundingMode.HALF_UP), lopAmt, ep.allowances(), bonus, sc.score(), lopApplied,
+                    BigDecimal.valueOf(lopApplied ? dm.lopDays() : 0).setScale(1, RoundingMode.HALF_UP), lopAmt, allowances, bonus, sc.score(), lopApplied,
                     byHours ? "HOURS" : null, hc == null ? BigDecimal.ZERO : hc.requiredHours(), hc == null ? BigDecimal.ZERO : hc.shortfallHours(),
                     hc == null ? BigDecimal.ZERO : hc.shortfallAmount(), hc == null ? BigDecimal.ZERO : hc.extraHours(), hc == null ? BigDecimal.ZERO : hc.extraAmount(),
-                    payWarning(e.hourlyRate(), e.baseSalary(), empMode, c.regularHours().add(c.overtimeHours()), creditMinutes > 0, gross)));
+                    warning != null ? warning : startWarning(start, empMode, share)));
         }
         return out;
     }

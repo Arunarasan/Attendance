@@ -18,9 +18,13 @@ import java.util.*;
 /** Shared office kiosk: pairing, face 1:N match, manual fallback. Verification is soft; weak matches go to HR. */
 @Service
 public class KioskService {
-    public record PunchResult(String outcome, String employeeName, Double faceDistance, boolean flagged, String message, List<VerificationService.Issue> issues) {
+    public record PunchResult(String outcome, String employeeName, Double faceDistance, boolean flagged, String message, List<VerificationService.Issue> issues,
+                              LocalDateTime validUntil) {
         public PunchResult(String outcome, String employeeName, Double faceDistance, boolean flagged, String message) {
-            this(outcome, employeeName, faceDistance, flagged, message, List.of());
+            this(outcome, employeeName, faceDistance, flagged, message, List.of(), null);
+        }
+        PunchResult until(LocalDateTime t) {
+            return new PunchResult(outcome, employeeName, faceDistance, flagged, message, issues, t);
         }
     }
 
@@ -30,8 +34,11 @@ public class KioskService {
     private final VerificationService verification;
     private final AppProps.Attendance cfg;
     private final GeneralSettingsService general;
+    private final org.springframework.transaction.support.TransactionTemplate tx;
 
-    public KioskService(JdbcClient db, TimeService time, FaceService faces, VerificationService verification, AppProps props, GeneralSettingsService general) {
+    public KioskService(JdbcClient db, TimeService time, FaceService faces, VerificationService verification, AppProps props, GeneralSettingsService general,
+                        org.springframework.transaction.PlatformTransactionManager txm) {
+        this.tx = new org.springframework.transaction.support.TransactionTemplate(txm);
         this.general = general;
         this.db = db;
         this.time = time;
@@ -139,10 +146,19 @@ public class KioskService {
     }
 
     public PunchResult punchFaceOpen(double[] descriptor, VerificationService.PunchInput ctx, TimeService.Decision decision) {
+        return punchFaceOpen(descriptor, ctx, decision, null);
+    }
+
+    /** intent is "IN" or "OUT" once the person has been asked; null for a plain scan, which switches between in and out. */
+    public PunchResult punchFaceOpen(double[] descriptor, VerificationService.PunchInput ctx, TimeService.Decision decision, String intent) {
         Who w = identify(descriptor);
         if (w.failure() != null) return w.failure();
         M.Emp emp = time.employee(w.employeeId());
         if (!emp.active()) return new PunchResult("NOT_RECOGNISED", null, null, false, "Face not recognised");
+        if (intent == null) {
+            PunchResult ask = askFirst(emp, w.distance());
+            if (ask != null) return ask;
+        }
         Eval ev = verification.evaluateFacePunch(emp, ctx, w.distance(), w.weak());
         String note;
         try {
@@ -150,13 +166,28 @@ public class KioskService {
         } catch (ApiException e) {
             // Nothing is recorded: the person at the camera decides whether to fix it or send it to HR.
             if ("NEEDS_CONFIRMATION".equals(e.code()) || "PUNCH_BLOCKED".equals(e.code())) {
-                return new PunchResult(e.code(), emp.name(), w.distance(), true, e.getMessage(), ev.issues());
+                return new PunchResult(e.code(), emp.name(), w.distance(), true, e.getMessage(), ev.issues(), null);
             }
             throw e;
         }
-        PunchResult r = toggle(emp.id(), null, "FACE", ev, note, ev.flagged() && decision.confirm() ? decision.photo() : null);
+        PunchResult r = toggle(emp.id(), null, "FACE", ev, note, ev.flagged() && decision.confirm() ? decision.photo() : null, intent);
         learnFrom(r, w, descriptor);
         return r;
+    }
+
+    /**
+     * Around the end of a time-limited punch a bare scan could mean "I am carrying on" or "I am leaving", and guessing wrong
+     * checks someone in as they go home. Nothing is recorded until they say which.
+     */
+    private PunchResult askFirst(M.Emp emp, Double distance) {
+        time.expire(emp.id());
+        M.Session open = time.openSession(emp.id());
+        if (open != null) {
+            if (!time.canRepunch(open)) return null;
+            return new PunchResult("CHOOSE_CONTINUE", emp.name(), distance, false, "Your punch is valid until " + TimeService.hhmm(time.expiresAt(open)) + ".");
+        }
+        M.Session ended = time.lastExpired(emp.id(), time.now().toLocalDate());
+        return ended == null ? null : new PunchResult("CHOOSE_EXPIRED", emp.name(), distance, false, TimeService.expiredMessage(ended));
     }
 
     /** Only clean punches teach the system: recognised confidently, nothing flagged (so not a location/WiFi doubt). */
@@ -196,13 +227,22 @@ public class KioskService {
         return toggle(employeeId, kioskId, source, ev, null, null);
     }
 
-    @Transactional
     PunchResult toggle(long employeeId, Long kioskId, String source, Eval ev, String note, String photo) {
         return toggle(employeeId, kioskId, source, ev, note, photo, null);
     }
 
-    @Transactional
+    /** In one transaction, so the employee lock lasts until the punch is saved. (An annotation has no effect on calls within this class.) */
     PunchResult toggle(long employeeId, Long kioskId, String source, Eval ev, String note, String photo, String intent) {
+        return tx.execute(st -> doToggle(employeeId, kioskId, source, ev, note, photo, intent));
+    }
+
+    private boolean outMomentsAgo(long employeeId, LocalDateTime now) {
+        LocalDateTime since = now.minusSeconds(general.get().kioskMinGapSeconds());
+        return time.sessionsFor(employeeId, now.toLocalDate(), now.toLocalDate()).stream()
+                .anyMatch(s -> !"REJECTED".equals(s.approvalStatus()) && s.clockOut() != null && s.clockOut().isAfter(since));
+    }
+
+    private PunchResult doToggle(long employeeId, Long kioskId, String source, Eval ev, String note, String photo, String intent) {
         time.lockEmployee(employeeId);
         M.Emp emp = time.employee(employeeId);
         M.Session open = time.openSession(employeeId);
@@ -210,9 +250,15 @@ public class KioskService {
         Double faceDistance = ev.faceDistance();
         boolean flagged = ev.flagged();
         if ("IN".equals(intent) && open != null) {
-            return new PunchResult("ALREADY_IN", emp.name(), faceDistance, false, "Already checked in, " + emp.name());
+            if (time.canRepunch(open)) {
+                M.Session next = time.renew(open, ev, source, kioskId, faceDistance, null, note, photo);
+                return new PunchResult("CHECKED_IN", emp.name(), faceDistance, flagged, "Punched again, " + emp.name()).until(time.expiresAt(next));
+            }
+            return new PunchResult("ALREADY_IN", emp.name(), faceDistance, false, "Already checked in, " + emp.name()).until(time.expiresAt(open));
         }
         if ("OUT".equals(intent) && open == null) {
+            M.Session past = time.lastExpired(employeeId, now.toLocalDate());
+            if (past != null) return new PunchResult("EXPIRED", emp.name(), faceDistance, false, TimeService.expiredMessage(past));
             if (time.openSession(employeeId, now.toLocalDate().minusDays(1)) != null) {
                 return new PunchResult("PAST_OPEN", emp.name(), faceDistance, false, "Yesterday's session is still open. Ask HR.");
             }
@@ -226,8 +272,12 @@ public class KioskService {
             time.savePhoto(ended.id(), "OUT", photo);
             return new PunchResult("CHECKED_OUT", emp.name(), faceDistance, flagged, "Goodbye, " + emp.name());
         }
+        // A bare face scan right after checking out is the same person still at the camera, not someone starting again.
+        if (intent == null && !"KIOSK_MANUAL".equals(source) && outMomentsAgo(employeeId, now)) {
+            return new PunchResult("TOO_SOON", emp.name(), faceDistance, false, "Already punched a moment ago");
+        }
         M.Session started = time.startSession(employeeId, ev, source, kioskId, faceDistance, null, note);
         time.savePhoto(started.id(), "IN", photo);
-        return new PunchResult("CHECKED_IN", emp.name(), faceDistance, flagged, "Welcome, " + emp.name());
+        return new PunchResult("CHECKED_IN", emp.name(), faceDistance, flagged, "Welcome, " + emp.name()).until(time.expiresAt(started));
     }
 }

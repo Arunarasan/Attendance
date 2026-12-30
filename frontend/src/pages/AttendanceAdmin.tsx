@@ -16,7 +16,7 @@ const initials = (name: string) => (name ?? '?').split(' ').map(w => w[0]).slice
 const shift = (d: string, n: number) => { const x = new Date(d + 'T00:00'); x.setDate(x.getDate() + n); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}` }
 
 type Row = { employeeId: number; employeeName: string; employeeCode: string; checkIn: string | null; checkOut: string | null; workedMinutes: number | null; overtimeMinutes: number | null; leaveType: string | null; holiday: string | null }
-type Sess = { id: number; employeeId: number; clockIn: string; clockOut: string | null; breakMinutes: number; approvalStatus: string; source: string; flagReason: string | null }
+type Sess = { id: number; employeeId: number; clockIn: string; clockOut: string | null; breakMinutes: number; approvalStatus: string; source: string; flagReason: string | null; expired?: boolean }
 const sessMins = (s: Sess) => s.clockOut ? Math.max(0, Math.round((Date.parse(s.clockOut) - Date.parse(s.clockIn)) / 60000) - s.breakMinutes) : null
 type Status = 'present' | 'open' | 'leave' | 'holiday' | 'absent'
 const statusOf = (r: Row, isToday: boolean): Status =>
@@ -111,7 +111,7 @@ export function Register() {
                   <span>{fmtTime(x.clockIn)} – {x.clockOut ? fmtTime(x.clockOut) : 'no check-out'}</span>
                   <b>{sessMins(x) == null ? '—' : fmtHours(sessMins(x)!)}</b>
                   <i title={x.flagReason ?? ''}>{x.approvalStatus.toLowerCase()}</i>
-                  {x.flagReason && x.approvalStatus !== 'APPROVED' && <small>{x.flagReason}</small>}
+                  {x.flagReason && x.approvalStatus !== 'APPROVED' ? <small>{x.flagReason}</small> : x.expired && <small>Did not punch again in time</small>}
                 </li>))}
             </ul>}
           </div>))}

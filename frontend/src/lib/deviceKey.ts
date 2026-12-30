@@ -5,7 +5,7 @@
 declare global {
   interface Window {
     AndroidKeystore?: { publicKey(): string; sign(data: string): string }
-    AndroidWifi?: { bssid(): string; status?(): string }
+    AndroidWifi?: { bssid(): string; status?(): string; internetViaWifi?(): boolean }
   }
 }
 
@@ -28,6 +28,11 @@ export function wifiBssid(): string | undefined {
     const b = window.AndroidWifi?.bssid()
     return b && b !== '02:00:00:00:00:00' ? b : undefined
   } catch { return undefined }
+}
+
+/** Whether the phone's internet really goes through WiFi (not mobile data or a VPN). Only the Android app can tell. */
+export function internetViaWifi(): boolean {
+  try { return window.AndroidWifi?.internetViaWifi?.() === true } catch { return false }
 }
 
 const DB = 'attendance-device'

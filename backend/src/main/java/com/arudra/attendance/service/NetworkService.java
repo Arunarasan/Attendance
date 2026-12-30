@@ -8,6 +8,7 @@ import java.net.InetAddress;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -22,7 +23,10 @@ import java.util.concurrent.ConcurrentHashMap;
 public class NetworkService {
     public enum Result { NOT_CONFIGURED, MATCH, MISMATCH }
 
-    public record Net(long id, String name, String cidr, String bssid, boolean active, boolean learned) {}
+    public record Net(long id, String name, String cidr, String bssid, boolean active, boolean learned, LocalDateTime lastSeenAt, boolean expired) {}
+
+    /** A learned IP not confirmed for this long stops counting: the provider may have given it to someone else. */
+    static final int LEARNED_DAYS = 3;
 
     private final JdbcClient db;
 
@@ -31,40 +35,69 @@ public class NetworkService {
     }
 
     public List<Net> list() {
-        return db.sql("SELECT id, name, cidr, bssid, active, learned FROM office_networks ORDER BY id").query(Net.class).list();
+        Timestamp cutoff = Timestamp.from(Instant.now().minus(LEARNED_DAYS, ChronoUnit.DAYS));
+        return db.sql("""
+                SELECT id, name, cidr, bssid, active, learned, last_seen_at,
+                       CASE WHEN learned = TRUE AND (last_seen_at IS NULL OR last_seen_at < ?) THEN TRUE ELSE FALSE END AS expired
+                FROM office_networks ORDER BY id""").param(cutoff).query(Net.class).list();
     }
 
     public Result check(String clientIp, String bssid) {
-        List<Net> nets = db.sql("SELECT id, name, cidr, bssid, active, learned FROM office_networks WHERE active = TRUE").query(Net.class).list();
+        List<Net> nets = list().stream().filter(Net::active).toList();
         if (nets.isEmpty()) return Result.NOT_CONFIGURED;
         for (Net n : nets) {
-            if (n.cidr() != null && clientIp != null && contains(n.cidr(), clientIp)) return Result.MATCH;
+            if (!n.expired() && n.cidr() != null && clientIp != null && contains(n.cidr(), clientIp)) return Result.MATCH;
             if (n.bssid() != null && bssid != null && n.bssid().equalsIgnoreCase(bssid.trim())) return Result.MATCH;
         }
         return Result.MISMATCH;
     }
 
+    /** Whether the phone reports being connected to an access point HR registered. */
+    public boolean isOfficeAccessPoint(String bssid) {
+        if (bssid == null || bssid.isBlank()) return false;
+        return db.sql("SELECT COUNT(*) FROM office_networks WHERE active = TRUE AND LOWER(bssid) = ?")
+                .param(bssid.trim().toLowerCase()).query(Integer.class).single() > 0;
+    }
+
     /**
-     * Self-healing office IP. Called only for a punch that passed every other check (inside the geofence with a good GPS fix,
-     * face matched, bound phone proved by signature) but came from an IP no network covers. Once two different people are
-     * confirmed at the office from the same IP within 48 hours it is added as a learned network. HR can see and delete these;
-     * only the newest three are kept.
+     * Keeps the office's public IP current. Called only for a punch that passed every check from a registered access point,
+     * with its traffic going through that WiFi, so the address really is the office's. A new address is added as a learned
+     * network; a known one has its last-seen time renewed. HR can see, switch off and delete these; an address HR switched
+     * off is left alone. Only the three most recently seen are kept.
      */
-    public void learn(long employeeId, String ip) {
+    public void learn(String ip) {
         if (ip == null || ip.isBlank() || !isPublic(ip.trim())) return;
-        ip = ip.trim();
-        if (check(ip, null) == Result.MATCH) return;
-        Timestamp since = Timestamp.from(Instant.now().minus(48, ChronoUnit.HOURS));
-        db.sql("DELETE FROM network_sightings WHERE seen_at < ?").param(Timestamp.from(Instant.now().minus(7, ChronoUnit.DAYS))).update();
-        db.sql("INSERT INTO network_sightings (ip, employee_id) VALUES (?, ?)").param(ip).param(employeeId).update();
-        Long people = db.sql("SELECT COUNT(DISTINCT employee_id) FROM network_sightings WHERE ip = ? AND seen_at >= ?")
-                .param(ip).param(since).query(Long.class).single();
-        if (people < 2) return;
-        db.sql("INSERT INTO office_networks (name, cidr, learned) VALUES (?, ?, TRUE)")
-                .param("Office (auto-learned " + LocalDate.now() + ")").param(ip).update();
-        db.sql("DELETE FROM network_sightings WHERE ip = ?").param(ip).update();
-        List<Long> learned = db.sql("SELECT id FROM office_networks WHERE learned = TRUE ORDER BY id DESC").query(Long.class).list();
+        String addr = ip.trim();
+        Instant now = Instant.now();
+        Net known = null;
+        for (Net n : list()) {
+            if (n.cidr() == null || !contains(n.cidr(), addr)) continue;
+            if (n.learned()) known = n;
+            else if (n.active()) return;   // HR's own entry already covers it
+        }
+        if (known != null) {
+            // Renewed at most hourly, so a morning rush does not queue up on one row.
+            if (known.active()) db.sql("UPDATE office_networks SET last_seen_at = ? WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < ?)")
+                    .param(Timestamp.from(now)).param(known.id()).param(Timestamp.from(now.minus(1, ChronoUnit.HOURS))).update();
+            return;
+        }
+        db.sql("INSERT INTO office_networks (name, cidr, learned, last_seen_at) VALUES (?, ?, TRUE, ?)")
+                .param("Office (auto-learned " + LocalDate.now() + ")").param(learnedRange(addr)).param(Timestamp.from(now)).update();
+        List<Long> learned = db.sql("SELECT id FROM office_networks WHERE learned = TRUE AND active = TRUE ORDER BY last_seen_at DESC, id DESC")
+                .query(Long.class).list();
         for (int i = 3; i < learned.size(); i++) delete(learned.get(i));
+    }
+
+    /** An IPv4 address is shared by the whole office. With IPv6 each phone has its own, so the office is the /64 around it. */
+    static String learnedRange(String ip) {
+        try {
+            byte[] b = InetAddress.getByName(ip).getAddress();
+            if (b.length != 16) return ip;
+            java.util.Arrays.fill(b, 8, 16, (byte) 0);
+            return InetAddress.getByAddress(b).getHostAddress() + "/64";
+        } catch (Exception e) {
+            return ip;
+        }
     }
 
     /** Not loopback, private (10.x, 172.16-31.x, 192.168.x), link-local or carrier-grade NAT: those say nothing about the office. */

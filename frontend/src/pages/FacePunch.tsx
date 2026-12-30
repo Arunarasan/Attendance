@@ -3,10 +3,11 @@ import { FormEvent, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { loadFace, scanForFace, startCamera, stopCamera, snapFrame } from '../lib/face'
 import { wifiBssid } from '../lib/deviceKey'
-import { apiUrl } from '../lib/api'
+import { trackPosition, type Position as Pos, type Tracker } from '../lib/geo'
+import { apiUrl, fmtTime } from '../lib/api'
 
-type Result = { outcome: string; employeeName: string | null; flagged: boolean; message: string }
-type Pos = { lat: number; lng: number; accuracy: number }
+type Action = 'IN' | 'OUT'
+type Result = { outcome: string; employeeName: string | null; flagged: boolean; message: string; validUntil?: string | null }
 
 /**
  * Face-only clock in/out with no sign-in: the server works out who it is from the face. Location and (in the Android app)
@@ -76,6 +77,7 @@ function PhotoRequest({ video, pos, onClose }: { video: React.RefObject<HTMLVide
 export default function FacePunch() {
   const video = useRef<HTMLVideoElement>(null)
   const pos = useRef<Pos | null>(null)
+  const tracker = useRef<Tracker | null>(null)
   const busy = useRef(false)
   const clearTimer = useRef<number | undefined>(undefined)
   const [hint, setHint] = useState('Starting camera…')
@@ -88,19 +90,67 @@ export default function FacePunch() {
   const [askHr, setAskHr] = useState(false) // after 3 unrecognised scans: photo + request for HR approval
   const [attempt, setAttempt] = useState(0)
   // A check failed: nothing is recorded until the person fixes it or sends it to HR.
-  const [sheet, setSheet] = useState<null | { descriptor: number[]; photo: string | null; issues: Issue[]; blocked: boolean; err: string; busy: boolean }>(null)
+  const [sheet, setSheet] = useState<null | { descriptor: number[]; action?: Action; photo: string | null; issues: Issue[]; blocked: boolean; err: string; busy: boolean }>(null)
+  // Near or after the end of a time-limited punch: are they carrying on or leaving?
+  const [choice, setChoice] = useState<null | { descriptor: number[]; outcome: string; name: string | null; message: string; busy: boolean }>(null)
+
+  /** Shows what the server answered. Scanning stays paused (busy) while the person has something to decide or read. */
+  function handle(data: any, descriptor: number[], action?: Action) {
+    window.clearTimeout(clearTimer.current)
+    setErr(''); setChoice(null)
+    if (data.outcome === 'CHOOSE_CONTINUE' || data.outcome === 'CHOOSE_EXPIRED') {
+      setChoice({ descriptor, outcome: data.outcome, name: data.employeeName, message: data.message, busy: false })
+      setHint('')
+      clearTimer.current = window.setTimeout(closeChoice, 20000)   // they walked away: be ready for the next person
+      return
+    }
+    if (data.outcome === 'NEEDS_CONFIRMATION' || data.outcome === 'PUNCH_BLOCKED') {
+      setSheet({ descriptor, action, photo: snapFrame(video.current), issues: data.issues ?? [], blocked: data.outcome === 'PUNCH_BLOCKED', err: '', busy: false })
+      setHint('')
+      return
+    }
+    const missed = data.outcome === 'NOT_RECOGNISED' || data.outcome === 'AMBIGUOUS'
+    fails.current = missed ? fails.current + 1 : 0
+    setAttempt(fails.current)
+    if (missed && fails.current >= 3) {
+      // Third miss: stop scanning and offer the photo request (busy stays on until the form closes).
+      setResult(null); setAskHr(true)
+      return
+    }
+    setResult(data)
+    clearTimer.current = window.setTimeout(() => { setResult(null); busy.current = false }, 4500)
+  }
+
+  async function send(descriptor: number[], extra: Record<string, unknown> = {}) {
+    const p = await tracker.current?.ready()
+    const res = await fetch(apiUrl('/api/public/face-punch'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ descriptor, lat: p?.lat, lng: p?.lng, accuracy: p?.accuracy, bssid: wifiBssid(), ...extra }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.message ?? 'Request failed')
+    return data
+  }
+
+  function closeChoice() { window.clearTimeout(clearTimer.current); setChoice(null); setHint('Look at the camera'); busy.current = false }
+
+  async function choose(action: Action) {
+    if (!choice) return
+    window.clearTimeout(clearTimer.current)
+    setChoice({ ...choice, busy: true })
+    try {
+      handle(await send(choice.descriptor, { action }), choice.descriptor, action)
+      setHint('Look at the camera')
+    } catch (e: any) { closeChoice(); setErr(e.message) }
+  }
 
   useEffect(() => { const t = setInterval(() => setNow(new Date()), 1000); return () => clearInterval(t) }, [])
 
-  // Keep the freshest GPS fix; it is sent with each punch.
+  // Keep the best recent GPS fix; it is sent with each punch.
   useEffect(() => {
-    if (!('geolocation' in navigator)) { setNoLocation(true); return }
-    const id = navigator.geolocation.watchPosition(
-      p => { pos.current = { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }; setNoLocation(false) },
-      () => setNoLocation(true),
-      { enableHighAccuracy: true, maximumAge: 5000 },
-    )
-    return () => navigator.geolocation.clearWatch(id)
+    const t = trackPosition(p => { pos.current = p; setNoLocation(!p) })
+    tracker.current = t
+    return () => t.stop()
   }, [])
 
   useEffect(() => {
@@ -123,31 +173,7 @@ export default function FacePunch() {
           busy.current = true
           setHint('Checking…')
           try {
-            const p = pos.current
-            const res = await fetch(apiUrl('/api/public/face-punch'), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ descriptor, lat: p?.lat, lng: p?.lng, accuracy: p?.accuracy, bssid: wifiBssid() }),
-            })
-            const data = await res.json().catch(() => ({}))
-            if (!res.ok) throw new Error(data.message ?? 'Request failed')
-            setErr('')
-            if (data.outcome === 'NEEDS_CONFIRMATION' || data.outcome === 'PUNCH_BLOCKED') {
-              setSheet({ descriptor, photo: snapFrame(video.current), issues: data.issues ?? [], blocked: data.outcome === 'PUNCH_BLOCKED', err: '', busy: false })
-              setHint('')
-              return   // scanning stays paused (busy) until the person chooses
-            }
-            const missed = data.outcome === 'NOT_RECOGNISED' || data.outcome === 'AMBIGUOUS'
-            fails.current = missed ? fails.current + 1 : 0
-            setAttempt(fails.current)
-            if (missed && fails.current >= 3) {
-              // Third miss: stop scanning and offer the photo request (busy stays on until the form closes).
-              setResult(null); setAskHr(true)
-              return
-            }
-            setResult(data)
-            window.clearTimeout(clearTimer.current)
-            clearTimer.current = window.setTimeout(() => { setResult(null); busy.current = false }, 4500)
+            handle(await send(descriptor), descriptor)
           } catch (e: any) {
             setErr(e.message); busy.current = false
           }
@@ -164,17 +190,9 @@ export default function FacePunch() {
     if (!sheet) return
     setSheet({ ...sheet, busy: true, err: '' })
     try {
-      const p = pos.current
-      const res = await fetch(apiUrl('/api/public/face-punch'), {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ descriptor: sheet.descriptor, lat: p?.lat, lng: p?.lng, accuracy: p?.accuracy, bssid: wifiBssid(), confirm: true, note, photo: sheet.photo }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.message ?? 'Request failed')
+      const data = await send(sheet.descriptor, { action: sheet.action, confirm: true, note, photo: sheet.photo })
       setSheet(null)
-      setResult(data)
-      window.clearTimeout(clearTimer.current)
-      clearTimer.current = window.setTimeout(() => { setResult(null); busy.current = false }, 4500)
+      handle(data, sheet.descriptor, sheet.action)
     } catch (e: any) {
       setSheet(sh => sh && { ...sh, busy: false, err: e.message })
     }
@@ -187,11 +205,23 @@ export default function FacePunch() {
       <div style={{ width: 'min(420px, 100%)' }}>
         <video ref={video} autoPlay muted playsInline style={{ width: '100%', borderRadius: 16, transform: 'scaleX(-1)', background: '#000', display: result ? 'none' : 'block' }} />
       </div>
-      {askHr ? (
+      {choice ? (
+        <div className="card" role="dialog" aria-label="Continue working or check out" style={{ width: 'min(420px, 100%)' }}>
+          <h2>{choice.name}</h2>
+          <p className="muted">{choice.message}</p>
+          <p className="row" style={{ justifyContent: 'center' }}>
+            <button className="btn big" disabled={choice.busy} onClick={() => choose('IN')}>{choice.outcome === 'CHOOSE_CONTINUE' ? 'Continue working' : 'Check in again'}</button>
+            {choice.outcome === 'CHOOSE_CONTINUE'
+              ? <button className="btn big ghost" disabled={choice.busy} onClick={() => choose('OUT')}>Check out</button>
+              : <button className="btn big ghost" disabled={choice.busy} onClick={closeChoice}>I am leaving</button>}
+          </p>
+        </div>
+      ) : askHr ? (
         <PhotoRequest video={video} pos={pos} onClose={() => { fails.current = 0; setAttempt(0); setAskHr(false); busy.current = false }} />
       ) : result ? (
         <div className="result" style={{ color: ok ? 'var(--ok)' : 'var(--bad)' }}>
           {result.message}
+          {result.validUntil && <div className="muted" style={{ fontSize: 16 }}>Punch again by {fmtTime(result.validUntil)}</div>}
           {ok && result.flagged && <div className="muted" style={{ fontSize: 16 }}>Sent to HR for approval.</div>}
           {(result.outcome === 'NOT_RECOGNISED' || result.outcome === 'AMBIGUOUS') && <div className="muted" style={{ fontSize: 16 }}>Try {attempt} of 3. Face the light and look straight at the camera.</div>}
         </div>

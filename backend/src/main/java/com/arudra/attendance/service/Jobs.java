@@ -30,6 +30,18 @@ public class Jobs implements ApplicationRunner {
         this.props = props;
     }
 
+    /** Punches nobody renewed in time end and go to HR. One employee's failure must not stop the rest. */
+    @Scheduled(cron = "0 * * * * *")
+    public void closeExpiredPunches() {
+        for (long id : time.overdueEmployees()) {
+            try {
+                time.expire(id);
+            } catch (RuntimeException e) {
+                log.error("Could not close the expired punch of employee {}", id, e);
+            }
+        }
+    }
+
     @Scheduled(cron = "0 15 * * * *")
     public void flagMissedCheckouts() {
         int n = time.flagMissedCheckouts();

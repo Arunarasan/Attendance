@@ -1,7 +1,7 @@
 import { FormEvent, ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, fmtDateTime, fmtHours, fmtTime, get, post, today } from '../lib/api'
 import { getBestPosition } from '../lib/geo'
-import { hasLocalKey, publicKeyB64, signNonce, wifiBssid, wifiHint } from '../lib/deviceKey'
+import { hasLocalKey, publicKeyB64, internetViaWifi, signNonce, wifiBssid, wifiHint } from '../lib/deviceKey'
 import FaceCapture from '../components/FaceCapture'
 import PunchCheckSheet, { type Issue } from '../components/PunchCheckSheet'
 import FaceEnrol from './FaceEnrol'
@@ -11,8 +11,10 @@ import './portal.css'
 import { LANGS, setLang, setTextSize, useT } from '../lib/i18n'
 import WeeklyOffSection from './WeeklyOffPage'
 
-type Session = { id: number; clockIn: string; clockOut: string | null; breakStarted: string | null; breakMinutes: number; approvalStatus: string; flagged: boolean; flagReason: string | null }
-type TodayData = { isOpen: boolean; onBreak: boolean; sessions: Session[]; days: { workedMinutes: number; overtimeMinutes: number }[] }
+type Session = { id: number; clockIn: string; clockOut: string | null; breakStarted: string | null; breakMinutes: number; approvalStatus: string; flagged: boolean; flagReason: string | null; expired?: boolean }
+type PunchAction = 'in' | 'out' | 'continue'
+type TodayData = { isOpen: boolean; onBreak: boolean; sessions: Session[]; days: { workedMinutes: number; overtimeMinutes: number }[]
+  expiresAt?: string; repunchFrom?: string; repunchUntil?: string }   // empty when punches have no time limit
 
 /** Time worked in an open session: since clock-in, minus breaks. Frozen while on a break. */
 function elapsed(sess: Session, now: Date) {
@@ -33,7 +35,7 @@ function ClockWidget({ onChange }: { onChange: () => void }) {
   const [note, setNote] = useState('')
   const [wifiMissing, setWifiMissing] = useState(false)   // the last punch had no readable WiFi address
   // A punch that failed a check: nothing is recorded until the person fixes it or sends it to HR.
-  const [sheet, setSheet] = useState<null | { action: 'in' | 'out'; issues: Issue[]; blocked: boolean; err: string }>(null)
+  const [sheet, setSheet] = useState<null | { action: PunchAction; issues: Issue[]; blocked: boolean; err: string }>(null)
   const captured = useRef<Record<string, unknown> | null>(null)
   // Set while the camera step is open; resolves with the descriptor, or null when skipped.
   const [askFace, setAskFace] = useState<null | ((d: number[] | null, photo?: string | null) => void)>(null)
@@ -44,7 +46,16 @@ function ClockWidget({ onChange }: { onChange: () => void }) {
   useEffect(() => { load() }, [load])
   useEffect(() => { const t = setInterval(() => setNow(new Date()), 1000); return () => clearInterval(t) }, [])
 
-  async function punch(action: 'in' | 'out', sendNote?: string) {
+  // The punch may have run out while this screen was open or the phone was asleep: ask the server again.
+  useEffect(() => {
+    if (!data?.repunchUntil) return
+    const again = window.setTimeout(load, Math.max(5000, new Date(data.repunchUntil).getTime() - Date.now() + 2000))
+    const shown = () => { if (document.visibilityState === 'visible') load() }
+    document.addEventListener('visibilitychange', shown)
+    return () => { window.clearTimeout(again); document.removeEventListener('visibilitychange', shown) }
+  }, [data?.repunchUntil, load])
+
+  async function punch(action: PunchAction, sendNote?: string) {
     setBusy(true); setErr(''); setNote('')
     try {
       let body: Record<string, unknown> = {}
@@ -58,7 +69,7 @@ function ClockWidget({ onChange }: { onChange: () => void }) {
           if (pos) body = { lat: pos.lat, lng: pos.lng, accuracy: pos.accuracy }
           if (face) body = { ...body, descriptor: face }
           const bssid = wifiBssid()
-          if (bssid) body = { ...body, bssid }
+          if (bssid) body = { ...body, bssid, viaWifi: internetViaWifi() }
           setWifiMissing(!bssid)
           captured.current = body
         }
@@ -80,6 +91,7 @@ function ClockWidget({ onChange }: { onChange: () => void }) {
         setSheet({ ...sheet, err: e.message })
       } else {
         setErr(e.message); setNote('')
+        load()   // the state may have changed, for example a punch that ran out
       }
     } finally {
       setBusy(false)
@@ -90,6 +102,8 @@ function ClockWidget({ onChange }: { onChange: () => void }) {
   if (askFace) return <FaceCapture title="Confirm it's you" onDone={(d, p) => askFace(d, p)} onCancel={() => askFace(null)} />
   const open = !!data?.isOpen
   const last = data?.sessions[data.sessions.length - 1]
+  const renew = open && !!data?.repunchFrom && !!data.repunchUntil && now >= new Date(data.repunchFrom) && now <= new Date(data.repunchUntil)
+  const ranOut = !open && !!last?.expired && last.approvalStatus === 'PENDING'
   return (<>
     {sheet && <PunchCheckSheet issues={sheet.issues} blocked={sheet.blocked} busy={busy} error={sheet.err}
       onRetry={() => { const a = sheet.action; captured.current = null; setSheet(null); punch(a) }}
@@ -106,6 +120,12 @@ function ClockWidget({ onChange }: { onChange: () => void }) {
       {data && <button className={`pm-punch ${open ? 'out' : ''}`} disabled={busy} onClick={() => punch(open ? 'out' : 'in')}>
         <IFinger size={38} /><span>{open ? t('checkOut') : data.sessions.length ? t('checkInAgain') : t('checkIn')}</span></button>}
     </section>
+    {open && data?.expiresAt && !renew && <p className="pm-muted">{t('rp_valid').replace('{time}', fmtTime(data.expiresAt))}</p>}
+    {renew && <section className="pm-card pm-renew" role="status">
+      <p>{t('rp_now').replace('{time}', fmtTime(data!.repunchUntil))}</p>
+      <button className="pcs-primary" disabled={busy} onClick={() => punch('continue')}>{t('rp_continue')}</button>
+    </section>}
+    {ranOut && <div className="err">{t('rp_ended').replace('{time}', fmtTime(last!.clockOut))}</div>}
     {err && <div className="err">{err}</div>}
     {note && <div className="msg">{note}</div>}
     {wifiMissing && wifiHint() && <div className="err">{wifiHint()}</div>}

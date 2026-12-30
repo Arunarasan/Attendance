@@ -1,11 +1,11 @@
 import { FormEvent, useState } from 'react'
-import { post } from '../../lib/api'
+import { post, today } from '../../lib/api'
 import { Field, Modal, randomPassword } from './ui'
 
 const empty = { employeeCode: '', name: '', email: '', phone: '', password: '', role: 'EMPLOYEE', hourlyRate: '0', baseSalary: '0', attendanceMethod: 'GEO' }
 
 export default function AddEmployeeModal({ onClose, onDone }: { onClose: () => void; onDone: (name: string) => void }) {
-  const [f, setF] = useState(empty)
+  const [f, setF] = useState({ ...empty, joinedOn: today() })
   const [show, setShow] = useState(false)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -19,6 +19,7 @@ export default function AddEmployeeModal({ onClose, onDone }: { onClose: () => v
   if (f.phone.replace(/\D/g, '').length < 7) errors.phone = 'At least 7 digits'
   if (f.password.length < 8) errors.password = 'At least 8 characters'
   if (Number(f.hourlyRate) < 0 || Number(f.baseSalary) < 0) errors.hourlyRate = 'Pay cannot be negative'
+  if (!f.joinedOn) errors.joinedOn = 'Required'
   const show_ = (k: string) => (touched ? errors[k] : undefined)
 
   async function submit(e: FormEvent) {
@@ -42,6 +43,7 @@ export default function AddEmployeeModal({ onClose, onDone }: { onClose: () => v
           <Field label="Employee ID" error={show_('employeeCode')} hint="Used to sign in"><input className={show_('employeeCode') ? 'bad' : ''} value={f.employeeCode} onChange={set('employeeCode')} /></Field>
           <Field label="Email" error={show_('email')}><input type="email" className={show_('email') ? 'bad' : ''} value={f.email} onChange={set('email')} /></Field>
           <Field label="Phone" error={show_('phone')} hint="Used to sign in"><input type="tel" className={show_('phone') ? 'bad' : ''} value={f.phone} onChange={set('phone')} /></Field>
+          <Field label="Joining date" error={show_('joinedOn')} hint="Pay and absences count from this day"><input type="date" className={show_('joinedOn') ? 'bad' : ''} value={f.joinedOn} onChange={set('joinedOn')} /></Field>
         </div>
 
         <div className="fieldset-title">Login</div>

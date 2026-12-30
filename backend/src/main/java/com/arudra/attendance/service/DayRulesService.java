@@ -7,7 +7,6 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
-import java.sql.Timestamp;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -75,10 +74,14 @@ public class DayRulesService {
             M.Holiday h = holidays.get(d);
             LeaveDay lv = leave.get(d);
             if (offFor.apply(d).contains(d.getDayOfWeek())) { status = "OFF"; lop = 0; }
-            else if (h != null) { status = h.paid() ? "HOLIDAY" : "HOLIDAY_UNPAID"; lop = h.paid() ? 0 : 1; }
+            else if (h != null) { status = h.paid() ? "HOLIDAY" : "HOLIDAY_UNPAID"; lop = h.paid() ? 0 : 1 - workedShare(worked, fullNeeded, p.halfDayMinMinutes()); }
             else if (lv != null) {
-                if (lv.paid()) { status = "LEAVE"; lop = 0; }
-                else { status = "UNPAID_LEAVE"; lop = lv.half() ? 0.5 : 1; unpaidLeave++; required++; }
+                // Paid leave covers the day, or half of it; whatever it does not cover has to be worked.
+                double covered = lv.paid() ? (lv.half() ? 0.5 : 1) : 0;
+                int halfNeeded = Math.min(p.halfDayMinMinutes(), Math.max(1, standardMinutes / 2 - p.graceMinutes()));
+                lop = Math.max(0, 1 - covered - workedShare(worked, fullNeeded, halfNeeded));
+                if (lv.paid()) status = "LEAVE";
+                else { status = "UNPAID_LEAVE"; unpaidLeave++; required++; }
             } else {
                 required++;
                 if (a != null && worked > 0) {
@@ -99,6 +102,11 @@ public class DayRulesService {
         }
         double lateLop = p.lateCountForHalfDay() > 0 ? (lateDays / p.lateCountForHalfDay()) * 0.5 : 0;
         return new Month(days, dayLop + lateLop, dayLop, lateLop, lateDays, full, half, shortDays, absent, unpaidLeave, required, punched);
+    }
+
+    /** How much of a day's pay the worked minutes earn: a full day, half a day or nothing. */
+    private static double workedShare(int worked, int fullNeeded, int halfNeeded) {
+        return worked >= fullNeeded ? 1 : worked > 0 && worked >= halfNeeded ? 0.5 : 0;
     }
 
     public static Score score(Month m, Policy p, int flagged, int corrections) {
@@ -122,12 +130,8 @@ public class DayRulesService {
         LocalDate first = ym.atDay(1), last = ym.atEndOfMonth();
         LocalDate yesterday = LocalDate.now().minusDays(1);
         LocalDate to = last.isAfter(yesterday) ? yesterday : last;
-        Timestamp created = db.sql("SELECT created_at FROM employees WHERE id = ?").param(employeeId).query(Timestamp.class).optional().orElse(null);
-        LocalDate from = created != null && created.toLocalDateTime().toLocalDate().isAfter(first) ? created.toLocalDateTime().toLocalDate() : first;
-        // Attendance entered for earlier days (HR back-filled a new employee) counts too, so start at the earliest punch.
-        java.sql.Date earliest = db.sql("SELECT MIN(work_date) FROM attendance WHERE employee_id = ? AND work_date BETWEEN ? AND ?")
-                .param(employeeId).param(first).param(to).query(java.sql.Date.class).optional().orElse(null);
-        if (earliest != null && earliest.toLocalDate().isBefore(from)) from = earliest.toLocalDate();
+        LocalDate started = calendar.start(employeeId).date();
+        LocalDate from = started.isAfter(first) ? started : first;
         Policy p = policies.get();
         if (from.isAfter(to)) return evaluate(from, from.minusDays(1), 0, p, Set.of(), Map.of(), Map.of(), Map.of(), Map.of());
 

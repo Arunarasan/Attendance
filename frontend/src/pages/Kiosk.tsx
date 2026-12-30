@@ -1,9 +1,9 @@
 import { FormEvent, useEffect, useRef, useState } from 'react'
 import { loadFace, scanForFace, snapFrame, startCamera, stopCamera } from '../lib/face'
-import { apiUrl } from '../lib/api'
+import { apiUrl, fmtTime } from '../lib/api'
 
 const KEY = 'attendance.kiosk'
-type Result = { outcome: string; employeeName: string | null; flagged: boolean; message: string; photo?: string | null }
+type Result = { outcome: string; employeeName: string | null; flagged: boolean; message: string; photo?: string | null; validUntil?: string | null }
 type Action = 'IN' | 'OUT'
 
 async function kioskCall<T>(path: string, body: unknown, token?: string): Promise<T> {
@@ -51,7 +51,7 @@ export default function Kiosk() {
   function show(r: Result) {
     setResult(r)
     window.clearTimeout(clearTimer.current)
-    const done = ['CHECKED_IN', 'CHECKED_OUT', 'ALREADY_IN', 'NOT_IN', 'TOO_SOON'].includes(r.outcome)
+    const done = ['CHECKED_IN', 'CHECKED_OUT', 'ALREADY_IN', 'NOT_IN', 'TOO_SOON', 'EXPIRED'].includes(r.outcome)
     // Failures stay until the person chooses what to do; successes return to the home screen by themselves.
     if (done) clearTimer.current = window.setTimeout(home, 5000)
   }
@@ -179,12 +179,12 @@ export default function Kiosk() {
 
   const verb = action === 'IN' ? 'Check in' : 'Check out'
   const ok = !!result && ['CHECKED_IN', 'CHECKED_OUT'].includes(result.outcome)
-  const warn = !!result && ['ALREADY_IN', 'NOT_IN', 'TOO_SOON'].includes(result.outcome)
+  const warn = !!result && ['ALREADY_IN', 'NOT_IN', 'TOO_SOON', 'EXPIRED'].includes(result.outcome)
   const miss = !!result && !ok && !warn
   const tone = ok ? 'ok' : warn ? 'warn' : 'bad'
   const title = !result ? '' : ok ? (result.outcome === 'CHECKED_IN' ? 'Welcome' : 'Goodbye')
     : result.outcome === 'ALREADY_IN' ? 'Already checked in' : result.outcome === 'NOT_IN' ? 'Not checked in yet'
-    : result.outcome === 'TOO_SOON' ? 'Already done' : 'Not recognised'
+    : result.outcome === 'EXPIRED' ? 'Your check-in has ended' : result.outcome === 'TOO_SOON' ? 'Already done' : 'Not recognised'
 
   return (
     <div className={`kiosk${fill ? ' fill-light' : ''}`}>
@@ -204,6 +204,7 @@ export default function Kiosk() {
             <div className="kiosk-title">{title}</div>
             {result.employeeName && <div className="kiosk-name">{result.employeeName}</div>}
             <div className="muted">{ok ? now.toLocaleTimeString([], { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }) : result.message}</div>
+            {result.validUntil && <div className="muted">Punch again by {fmtTime(result.validUntil)}</div>}
             {ok && result.flagged && <div className="muted" style={{ fontSize: 15 }}>Recorded. HR will confirm it.</div>}
             {miss && (
               <div className="kiosk-actions">

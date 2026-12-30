@@ -8,6 +8,7 @@ import android.net.NetworkRequest
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.util.Log
 import android.webkit.JavascriptInterface
 
 /**
@@ -40,13 +41,44 @@ class WifiBridge(context: Context) {
             }
         }
 
-    init {
+    private var registered = false
+
+    /**
+     * (Re)starts listening. Android decides whether to reveal the BSSID when the callback is registered, so one registered
+     * before the location permission was granted keeps getting a hidden address and must be registered again.
+     */
+    @Synchronized
+    fun restart() {
+        stop()
         try {
             val req = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
             cm.registerNetworkCallback(req, callback)
+            registered = true
         } catch (e: Exception) {
-            // Falls back to the direct read in bssid().
+            // bssid() falls back to the direct read.
+            Log.w("WifiBridge", "Cannot listen for WiFi changes", e)
         }
+    }
+
+    @Synchronized
+    fun stop() {
+        if (registered) {
+            try { cm.unregisterNetworkCallback(callback) } catch (e: Exception) { Log.w("WifiBridge", "Cannot stop listening", e) }
+            registered = false
+        }
+        cached = ""
+    }
+
+    /**
+     * True when the phone's internet traffic really goes through WiFi. A phone can be joined to the office WiFi yet use mobile
+     * data (WiFi without internet) or a VPN; its public IP then says nothing about the office.
+     */
+    @JavascriptInterface
+    fun internetViaWifi(): Boolean = try {
+        val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+    } catch (e: Exception) {
+        false
     }
 
     private fun wifiManager() = app.getSystemService(Context.WIFI_SERVICE) as? WifiManager

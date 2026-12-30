@@ -88,4 +88,5 @@ export type Emp = {
   hourlyRate: number; baseSalary: number; attendanceMethod: string; deviceBindingMode: string | null
   faceEnrolled: boolean; appPaired: boolean; phoneApproved: boolean
   requireLocation?: boolean; requireWifi?: boolean; allowKiosk?: boolean
+  joinedOn?: string | null
 }

@@ -212,3 +212,9 @@
 .pcs-cancel { background: transparent; color: #5f7a63; }
 .pcs-actions button:disabled { opacity: .6; cursor: default; }
 .pm-seg button:disabled { opacity: .4; cursor: not-allowed; }
+
+/* Time to punch again */
+.pm-renew { display: grid; gap: 12px; }
+.pm-renew p { margin: 0; font-weight: 600; }
+.pm-renew .pcs-primary { min-height: 48px; border: 0; border-radius: 24px; font: 600 15px 'Poppins', sans-serif; cursor: pointer; }
+.pm-renew .pcs-primary:disabled { opacity: .6; cursor: default; }

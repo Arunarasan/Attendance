@@ -14,13 +14,13 @@ public final class M {
 
     public record EmpView(long id, String employeeCode, String name, String email, String phone, String role,
                           boolean active, BigDecimal hourlyRate, BigDecimal baseSalary, String attendanceMethod,
-                          String deviceBindingMode, boolean mustChangePassword) {}
+                          String deviceBindingMode, boolean mustChangePassword, LocalDate joinedOn) {}
 
     /** HR list row: the employee plus quick status flags for the Employees tab. */
     public record EmpRow(long id, String employeeCode, String name, String email, String phone, String role,
                          boolean active, BigDecimal hourlyRate, BigDecimal baseSalary, String attendanceMethod,
                          String deviceBindingMode, boolean faceEnrolled, boolean appPaired, boolean phoneApproved,
-                         boolean requireLocation, boolean requireWifi, boolean allowKiosk) {}
+                         boolean requireLocation, boolean requireWifi, boolean allowKiosk, LocalDate joinedOn) {}
 
     public record Location(long id, String name, double latitude, double longitude, int radiusMeters, boolean active) {}
 
@@ -28,7 +28,8 @@ public final class M {
                           LocalDateTime breakStarted, int breakMinutes, String source, String verificationMethod,
                           boolean verified, boolean flagged, String flagReason, Double distanceMeters,
                           Long deviceId, Boolean deviceVerified, Long kioskId, Double faceDistance,
-                          String approvalStatus, Long approvedBy, LocalDateTime approvedAt, String employeeNote) {}
+                          String approvalStatus, Long approvedBy, LocalDateTime approvedAt, String employeeNote,
+                          LocalDateTime expiresAt, boolean expired) {}
 
     public record PendingSession(long id, long employeeId, String employeeName, String employeeCode, LocalDate workDate,
                                  LocalDateTime clockIn, LocalDateTime clockOut, String source, String flagReason,

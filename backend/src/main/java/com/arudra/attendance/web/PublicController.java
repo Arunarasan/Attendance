@@ -18,8 +18,9 @@ public class PublicController {
     public record Face(double[] descriptor, String action) {}
     public record Manual(String identifier, double[] descriptor, String action) {}
     public record FaceRequestBody(String employeeCode, String phone, String action, String photo, Double lat, Double lng, Double accuracy, String bssid) {}
-    public record FacePunch(double[] descriptor, Double lat, Double lng, Double accuracy, String bssid, Boolean confirm, String note, String photo) {}
+    public record FacePunch(double[] descriptor, Double lat, Double lng, Double accuracy, String bssid, Boolean confirm, String note, String photo, String action) {}
 
+    private final com.arudra.attendance.service.EmployeeService employees;
     private final AppPairingService pairing;
     private final KioskService kiosks;
     private final ClientIp clientIp;
@@ -29,7 +30,9 @@ public class PublicController {
     private final com.arudra.attendance.service.GeneralSettingsService general;
 
     public PublicController(AppPairingService pairing, KioskService kiosks, ClientIp clientIp, FacePunchThrottle faceThrottle,
-                            FaceRequestService faceRequests, LoginThrottle loginThrottle, com.arudra.attendance.service.GeneralSettingsService general) {
+                            FaceRequestService faceRequests, LoginThrottle loginThrottle, com.arudra.attendance.service.GeneralSettingsService general,
+                            com.arudra.attendance.service.EmployeeService employees) {
+        this.employees = employees;
         this.general = general;
         this.faceRequests = faceRequests;
         this.loginThrottle = loginThrottle;
@@ -63,10 +66,11 @@ public class PublicController {
 
     @PostMapping("/face-punch")
     public KioskService.PunchResult facePunch(@RequestBody FacePunch b, jakarta.servlet.http.HttpServletRequest req) {
+        if (b.action() != null && !b.action().equals("IN") && !b.action().equals("OUT")) throw com.arudra.attendance.config.ApiException.bad("action must be IN or OUT");
         String ip = clientIp.of(req);
         faceThrottle.check(ip);
         var in = new VerificationService.PunchInput(b.lat(), b.lng(), b.accuracy(), null, null, null, null, b.bssid(), ip);
-        var r = kiosks.punchFaceOpen(b.descriptor(), in, new com.arudra.attendance.service.TimeService.Decision(Boolean.TRUE.equals(b.confirm()), b.note(), b.photo()));
+        var r = kiosks.punchFaceOpen(b.descriptor(), in, new com.arudra.attendance.service.TimeService.Decision(Boolean.TRUE.equals(b.confirm()), b.note(), b.photo()), b.action());
         if ("NOT_RECOGNISED".equals(r.outcome())) faceThrottle.fail(ip);
         return r;
     }
@@ -75,7 +79,7 @@ public class PublicController {
     @PostMapping("/face-request")
     public Map<String, Object> faceRequest(@RequestBody FaceRequestBody b, jakarta.servlet.http.HttpServletRequest req) {
         String ip = clientIp.of(req);
-        String key = "fr:" + (b.employeeCode() == null ? "" : b.employeeCode());
+        String key = "fr:" + employees.attemptKey(b.employeeCode());
         loginThrottle.check(key, ip);
         var ctx = new VerificationService.PunchInput(b.lat(), b.lng(), b.accuracy(), null, null, null, null, b.bssid(), ip);
         try {
@@ -94,7 +98,7 @@ public class PublicController {
                                                  jakarta.servlet.http.HttpServletRequest req) {
         kiosks.authenticate(token);
         String ip = clientIp.of(req);
-        String key = "kr:" + (b.employeeCode() == null ? "" : b.employeeCode());
+        String key = "kr:" + employees.attemptKey(b.employeeCode());
         loginThrottle.check(key, ip);
         var ctx = new VerificationService.PunchInput(null, null, null, null, null, null, null, null, ip);
         try {

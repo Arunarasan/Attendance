@@ -65,6 +65,35 @@ public class CalendarService {
         db.sql("DELETE FROM holidays WHERE id = ?").param(id).update();
     }
 
+    // ---------- joining date ----------
+
+    /**
+     * SQL for the first day an employee (alias e) counts as employed: the joining date, or the day they were added to the app
+     * when HR has not entered one. Punches or approved leave before that show they had already started.
+     */
+    static final String STARTED_COLS = "e.joined_on, CAST(e.created_at AS DATE) AS added_on, "
+            + "(SELECT MIN(a.work_date) FROM attendance a WHERE a.employee_id = e.id AND a.check_in IS NOT NULL) AS first_punch, "
+            + "(SELECT MIN(r.start_date) FROM leave_requests r WHERE r.employee_id = e.id AND r.status = 'APPROVED') AS first_leave";
+
+    static LocalDate started(LocalDate joinedOn, LocalDate addedOn, LocalDate firstPunch, LocalDate firstLeave) {
+        LocalDate d = joinedOn != null ? joinedOn : addedOn;
+        if (firstPunch != null && firstPunch.isBefore(d)) d = firstPunch;
+        if (firstLeave != null && firstLeave.isBefore(d)) d = firstLeave;
+        return d;
+    }
+
+    /** known is false when HR has not entered a joining date, so the date is a best guess. */
+    public record Start(LocalDate date, boolean known) {}
+
+    public Start start(long employeeId) {
+        record Row(LocalDate joinedOn, LocalDate addedOn, LocalDate firstPunch, LocalDate firstLeave) {}
+        return RequestCache.get(java.util.List.of("start", employeeId), () -> {
+            Row r = db.sql("SELECT " + STARTED_COLS + " FROM employees e WHERE e.id = ?").param(employeeId).query(Row.class).optional()
+                    .orElseThrow(() -> ApiException.notFound("Employee"));
+            return new Start(started(r.joinedOn(), r.addedOn(), r.firstPunch(), r.firstLeave()), r.joinedOn() != null);
+        });
+    }
+
     // ---------- working days ----------
 
     public boolean isWeeklyOff(LocalDate d) {

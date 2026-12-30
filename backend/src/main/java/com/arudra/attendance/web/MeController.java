@@ -23,7 +23,7 @@ public class MeController {
     public record Login(String email, String password) {}
     public record EmployeeLogin(String employeeCode, String phone, String password) {}
     public record PasswordBody(String currentPassword, String newPassword) {}
-    public record PunchBody(Double lat, Double lng, Double accuracy, String nonce, String signature, double[] descriptor, String bssid, Boolean confirm, String note, String photo) {}
+    public record PunchBody(Double lat, Double lng, Double accuracy, String nonce, String signature, double[] descriptor, String bssid, Boolean confirm, String note, String photo, Boolean viaWifi) {}
     public record LeaveBody(Long leaveTypeId, LocalDate startDate, LocalDate endDate, Boolean halfDay, String reason) {}
     public record FaceBody(java.util.List<double[]> descriptors) {}
     public record BindBody(String publicKey, String label, String bssid) {}
@@ -80,16 +80,17 @@ public class MeController {
     @PostMapping("/auth/employee-login")
     public Map<String, Object> employeeLogin(@RequestBody EmployeeLogin in, jakarta.servlet.http.HttpServletRequest req) {
         String ip = clientIp.of(req);
-        throttle.check(in.employeeCode(), ip);
         String id = in.employeeCode() != null && !in.employeeCode().isBlank() ? in.employeeCode() : in.phone();
+        String key = employees.attemptKey(id);
+        throttle.check(key, ip);
         M.Emp e = employees.byCode(id);
         if (e == null) e = employees.byPhone(id);
         boolean ok = e != null && e.active() && employees.passwordMatches(e, in.password());
         if (!ok) {
-            throttle.fail(in.employeeCode(), ip);
+            throttle.fail(key, ip);
             throw new ApiException(HttpStatus.UNAUTHORIZED, "BAD_LOGIN", "Wrong employee ID / phone number or password");
         }
-        throttle.ok(in.employeeCode(), ip);
+        throttle.ok(key, ip);
         return Map.of("token", jwt.issue(e.id(), e.role()), "employee", employees.get(e.id()));
     }
 
@@ -159,25 +160,31 @@ public class MeController {
     @GetMapping("/me/today")
     public Map<String, Object> today(@AuthenticationPrincipal Actor a) {
         LocalDate today = time.now().toLocalDate();
+        time.expire(a.employeeId());
         M.Session open = time.openSession(a.employeeId());
+        boolean limited = time.expiresAt(open) != null;
         return Map.of(
                 "open", open == null ? Map.of() : open,
                 "isOpen", open != null,
                 "onBreak", open != null && open.breakStarted() != null,
                 "sessions", time.sessionsFor(a.employeeId(), today, today),
-                "days", time.days(a.employeeId(), today, today));
+                "days", time.days(a.employeeId(), today, today),
+                "expiresAt", limited ? time.expiresAt(open) : "",
+                "repunchFrom", limited ? time.repunchFrom(open) : "",
+                "repunchUntil", limited ? time.repunchUntil(open) : "");
     }
 
     @PostMapping("/me/punch/{action}")
     public M.Session punch(@AuthenticationPrincipal Actor a, @PathVariable String action, @RequestBody(required = false) PunchBody b,
                            jakarta.servlet.http.HttpServletRequest req) {
-        PunchBody body = b == null ? new PunchBody(null, null, null, null, null, null, null, null, null, null) : b;
+        PunchBody body = b == null ? new PunchBody(null, null, null, null, null, null, null, null, null, null, null) : b;
         var decision = new com.arudra.attendance.service.TimeService.Decision(Boolean.TRUE.equals(body.confirm()), body.note(), body.photo());
         PunchInput in = new PunchInput(body.lat(), body.lng(), body.accuracy(), body.nonce(), body.signature(), a.deviceId(),
-                body.descriptor(), body.bssid(), clientIp.of(req));
+                body.descriptor(), body.bssid(), clientIp.of(req), Boolean.TRUE.equals(body.viaWifi()));
         return switch (action) {
             case "in" -> time.clockIn(a.employeeId(), in, decision);
             case "out" -> time.clockOut(a.employeeId(), in, decision);
+            case "continue" -> time.repunch(a.employeeId(), in, decision);
             case "break-start" -> time.startBreak(a.employeeId());
             case "break-end" -> time.endBreak(a.employeeId());
             default -> throw ApiException.bad("Unknown action");

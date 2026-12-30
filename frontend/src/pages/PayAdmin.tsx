@@ -250,7 +250,7 @@ export function AppInfo() {
 
 /* ============ General settings ============ */
 
-type Gen = { companyName: string; legalName: string; companyAddress: string; addressLine2: string; city: string; state: string; pincode: string; companyPhone: string; companyEmail: string; website: string; gstin: string; pan: string; defaultLanguage: string; geoGraceMeters: number; maxAccuracyMarginMeters: number; kioskMinGapSeconds: number; phoneFaceRequired: boolean; onCheckFail: 'ASK' | 'BLOCK' | 'FLAG' }
+type Gen = { companyName: string; legalName: string; companyAddress: string; addressLine2: string; city: string; state: string; pincode: string; companyPhone: string; companyEmail: string; website: string; gstin: string; pan: string; defaultLanguage: string; geoGraceMeters: number; maxAccuracyMarginMeters: number; kioskMinGapSeconds: number; phoneFaceRequired: boolean; onCheckFail: 'ASK' | 'BLOCK' | 'FLAG'; punchValidHours: number; repunchWindowMinutes: number }
 
 function Field({ label, children, hint, error, required, full }: { label: string; children: React.ReactNode; hint?: string; error?: string; required?: boolean; full?: boolean }) {
   const id = useId()
@@ -298,7 +298,7 @@ export function GeneralSettings() {
   const coDirty = CO_KEYS.some(k => g[k] !== c0[k])
   const fe = companyErrors(g)
   const bad = Object.keys(fe).length > 0
-  const puDirty = g.geoGraceMeters !== c0.geoGraceMeters || g.maxAccuracyMarginMeters !== c0.maxAccuracyMarginMeters || g.kioskMinGapSeconds !== c0.kioskMinGapSeconds || g.phoneFaceRequired !== c0.phoneFaceRequired || g.onCheckFail !== c0.onCheckFail
+  const puDirty = g.geoGraceMeters !== c0.geoGraceMeters || g.maxAccuracyMarginMeters !== c0.maxAccuracyMarginMeters || g.kioskMinGapSeconds !== c0.kioskMinGapSeconds || g.phoneFaceRequired !== c0.phoneFaceRequired || g.onCheckFail !== c0.onCheckFail || g.punchValidHours !== c0.punchValidHours || g.repunchWindowMinutes !== c0.repunchWindowMinutes
   const SECTIONS = [
     { key: 'co' as const, label: 'Company', hint: 'Details, contact, address', icon: <IUsers size={20} />, dirty: coDirty },
     { key: 'punch' as const, label: 'Punch rules', hint: 'Location and face checks', icon: <IClock size={20} />, dirty: puDirty },
@@ -362,6 +362,13 @@ export function GeneralSettings() {
               <Num label="Extra distance allowed" value={g.geoGraceMeters} max={1000} onChange={v => P({ geoGraceMeters: v })} unit="metres" hint="Added to each location's radius." />
               <Num label="Most GPS error forgiven" value={g.maxAccuracyMarginMeters} max={2000} onChange={v => P({ maxAccuracyMarginMeters: v })} unit="metres" hint="A weak GPS fix helps the person by at most this much." />
             </div>
+          </Card>
+          <Card title="Punch again during the day" hint="A check-in lasts this long, then the employee must punch again. If they don't, it ends at that time and stays unpaid until HR approves it.">
+            <div style={{ marginBottom: 12 }}><Switch on={g.punchValidHours > 0} onClick={() => P({ punchValidHours: g.punchValidHours > 0 ? 0 : c0.punchValidHours || 5 })} label={g.punchValidHours > 0 ? `Employees must punch again every ${g.punchValidHours} hours` : 'A check-in lasts until check-out'} /></div>
+            {g.punchValidHours > 0 && <div className="pa-grid">
+              <Num label="Check-in valid for" value={g.punchValidHours} min={2} max={16} onChange={v => P({ punchValidHours: v })} unit="hours" hint="Applies to new check-ins. People already checked in are not affected." />
+              <Num label="Time allowed to punch again" value={g.repunchWindowMinutes} min={5} max={60} onChange={v => P({ repunchWindowMinutes: v })} unit="minutes" hint="Before and after the end. Punching again within this time loses no paid time." />
+            </div>}
           </Card>
           <Card title="Punching" hint="Rules that stop accidental and borrowed punches.">
             <div className="pa-grid">
@@ -435,7 +442,7 @@ export function Payroll() {
   async function gen() {
     setErr('')
     const warned = (prev ?? []).filter((p: any) => p.warning).length
-    if (warned > 0 && !window.confirm(`${warned} employee(s) have a pay warning (pay of 0 for someone who worked). Generate anyway?`)) return
+    if (warned > 0 && !window.confirm(`${warned} employee(s) have a pay warning. Generate anyway?`)) return
     try { const r = await post('/api/hr/payroll/generate', { period, mode }); setRun(r.runId); setPrev(null); reload() } catch (e: any) { setErr(e.message) }
   }
   // Remove a run (and all its payslips, including hand edits) so the month can be generated again.
@@ -483,7 +490,7 @@ export function Payroll() {
     </Card>
 
     {rows && <Card title={prev ? `Preview for ${period}` : 'Payslips'} hint={prev ? 'Nothing is saved yet. Generate to create the payslips.' : undefined}>
-      {prev && rows.some((p: any) => p.warning) && <div className="err" role="alert">Some employees would be paid 0 for hours they worked. See the red notes below before you generate.</div>}
+      {prev && rows.some((p: any) => p.warning) && <div className="err" role="alert">Some employees’ pay may be wrong. See the red notes below before you generate.</div>}
       <div className="scroll"><table className="pa-table">
         <thead><tr><th>Employee</th><th>Hours</th><th>OT / Extra</th><th>Allow.</th><th>Loss of pay / Short</th><th>Bonus</th><th>Gross</th><th>Deduct.</th>{!prev && <th>Adjust / Edit</th>}<th>Net</th><th>Score</th></tr></thead>
         <tbody>{rows.map(p => (

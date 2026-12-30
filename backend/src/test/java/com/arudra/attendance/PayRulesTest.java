@@ -67,7 +67,7 @@ class PayRulesTest {
     @Test void unpaidLeaveAndUnpaidHolidayCountAsLossOfPay() {
         Map<LocalDate, M.Holiday> hol = Map.of(MON, new M.Holiday(1, MON, "Unpaid fest", false));
         Map<LocalDate, LeaveDay> leave = Map.of(MON.plusDays(1), new LeaveDay(false, false), MON.plusDays(2), new LeaveDay(false, true));
-        var m = run(3, Map.of(), leave, hol, policy());
+        var m = run(3, att(2, 240, LocalTime.of(9, 0)), leave, hol, policy());   // worked the other half of the half-day leave
         assertEquals(1 + 1 + 0.5, m.lopDays());
     }
 

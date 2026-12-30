@@ -30,6 +30,7 @@ class AttendanceReportTest {
     @Test
     void registerAndPerEmployeeReport() throws Exception {
         String admin = http.postForObject("/api/auth/login", Map.of("email", "admin@example.com", "password", "ChangeMe123!"), JsonNode.class).get("token").asText();
+        db.update("UPDATE employees SET joined_on = '2019-01-01'");
         ResponseEntity<String> all = get(admin, "/api/hr/attendance/report?month=2020-02");
         assertEquals(200, all.getStatusCode().value(), all.getBody());
         JsonNode r = json.readTree(all.getBody());

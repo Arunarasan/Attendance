@@ -13,7 +13,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Locale;
 
 /** Sessions, per-day aggregate, approvals and HR time fixes. */
 @Service
@@ -21,7 +23,7 @@ public class TimeService {
     private static final String SESSION_COLS = """
             id, employee_id, work_date, clock_in, clock_out, break_started, break_minutes, source, verification_method,
             verified, flagged, flag_reason, distance_meters, device_id, device_verified, kiosk_id, face_distance,
-            approval_status, approved_by, approved_at, employee_note""";
+            approval_status, approved_by, approved_at, employee_note, expires_at, expired""";
 
     private final JdbcClient db;
     private final VerificationService verification;
@@ -125,6 +127,143 @@ public class TimeService {
         return note;
     }
 
+    // ---------- punches that expire ----------
+
+    private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH);
+
+    public static String hhmm(LocalDateTime t) { return t.format(CLOCK); }
+
+    /** When a punch must be renewed; null when HR set no limit (then or now). */
+    public LocalDateTime expiresAt(M.Session s) {
+        return s == null || general.get().punchValidHours() == 0 ? null : s.expiresAt();
+    }
+
+    public LocalDateTime repunchFrom(M.Session s) {
+        LocalDateTime e = expiresAt(s);
+        return e == null ? null : e.minusMinutes(general.get().repunchWindowMinutes());
+    }
+
+    public LocalDateTime repunchUntil(M.Session s) {
+        LocalDateTime e = expiresAt(s);
+        return e == null ? null : e.plusMinutes(general.get().repunchWindowMinutes());
+    }
+
+    /** Close enough to its end for the person to punch again and carry on without a gap. */
+    public boolean canRepunch(M.Session open) { return canRepunchAt(open, now()); }
+
+    private boolean canRepunchAt(M.Session s, LocalDateTime t) {
+        LocalDateTime from = repunchFrom(s);
+        return from != null && !t.isBefore(from) && !t.isAfter(repunchUntil(s));
+    }
+
+    /**
+     * End of a punch that starts at {@code in}. Null when there is no limit, or when HR approves the check-in so late that
+     * the limit has already passed: the employee never had the chance to punch again.
+     */
+    LocalDateTime expiryFor(LocalDateTime in) {
+        var g = general.get();
+        if (g.punchValidHours() == 0) return null;
+        LocalDateTime e = in.plusHours(g.punchValidHours());
+        return e.plusMinutes(g.repunchWindowMinutes()).isAfter(now()) ? e : null;
+    }
+
+    private List<Long> overdue(Long employeeId) {
+        var g = general.get();
+        if (g.punchValidHours() == 0) return List.of();
+        var q = db.sql("SELECT DISTINCT employee_id FROM attendance_sessions WHERE clock_out IS NULL AND approval_status <> 'REJECTED' AND expires_at < ?"
+                + (employeeId == null ? "" : " AND employee_id = ?")).param(now().minusMinutes(g.repunchWindowMinutes()));
+        if (employeeId != null) q = q.param(employeeId);
+        return q.query(Long.class).list();
+    }
+
+    /** Employees whose punch ran out and was not renewed, for the scheduled job. */
+    public List<Long> overdueEmployees() { return overdue(null); }
+
+    /** Closes this employee's run-out punch, if any. Called before their state is shown, so it is right even if the job has not run. */
+    @Transactional
+    public void expire(long employeeId) {
+        if (!overdue(employeeId).isEmpty()) lockEmployee(employeeId);
+    }
+
+    /**
+     * Ends the punch at the moment it ran out, not when this happens to run, and sends it to HR: nothing shows the person was
+     * still there, so those hours stay unpaid until HR approves them.
+     */
+    private void closeOverdue(long employeeId) {
+        if (overdue(employeeId).isEmpty()) return;
+        LocalDateTime cutoff = now().minusMinutes(general.get().repunchWindowMinutes());
+        for (M.Session s : db.sql("SELECT " + SESSION_COLS + " FROM attendance_sessions WHERE employee_id = ? AND clock_out IS NULL AND approval_status <> 'REJECTED' AND expires_at < ?")
+                .param(employeeId).param(cutoff).query(M.Session.class).list()) {
+            // HR may have moved the check-in past the old end; never end before the start.
+            LocalDateTime end = s.expiresAt().isAfter(s.clockIn()) ? s.expiresAt() : s.clockIn();
+            int extraBreak = s.breakStarted() == null ? 0 : (int) Math.max(0, Duration.between(s.breakStarted(), end).toMinutes());
+            db.sql("""
+                    UPDATE attendance_sessions SET clock_out = ?, break_started = NULL, break_minutes = break_minutes + ?, expired = TRUE,
+                      flagged = TRUE, verified = FALSE, flag_reason = ?, approval_status = 'PENDING' WHERE id = ? AND clock_out IS NULL""")
+                    .param(end).param(extraBreak).param(join(s.flagReason(), noRepunch(end))).param(s.id()).update();
+            recompute(employeeId, s.workDate());
+        }
+    }
+
+    private static String noRepunch(LocalDateTime end) { return "No re-punch by " + hhmm(end); }
+
+    /** The day's latest punch, when it ran out, still waits for HR and nothing was punched after it. Otherwise null. */
+    public M.Session lastExpired(long employeeId, LocalDate date) {
+        List<M.Session> live = sessionsFor(employeeId, date, date).stream().filter(s -> !"REJECTED".equals(s.approvalStatus())).toList();
+        M.Session last = live.isEmpty() ? null : live.get(live.size() - 1);
+        return last != null && last.expired() && "PENDING".equals(last.approvalStatus()) ? last : null;
+    }
+
+    public static String expiredMessage(M.Session s) {
+        return "Your punch ended at " + hhmm(s.clockOut()) + " because you did not punch again. It was sent to HR.";
+    }
+
+    /** Punch again before the current punch runs out: it ends now and a new one starts now, so no time is lost. */
+    @Transactional
+    public M.Session repunch(long employeeId, PunchInput in, Decision decision) {
+        lockEmployee(employeeId);
+        M.Emp emp = activeEmployee(employeeId);
+        M.Session open = openSession(employeeId);
+        if (open == null) return clockIn(employeeId, in, decision);   // it ran out a moment ago: simply a new check-in
+        if (!canRepunch(open)) {
+            LocalDateTime from = repunchFrom(open);
+            throw ApiException.conflict(from == null ? "Already clocked in" : "You can punch again from " + hhmm(from));
+        }
+        Eval ev = verification.evaluate(emp, in);
+        String note = gate(ev.issues(), ev.flagged(), decision);
+        String photo = ev.flagged() && decision != null && decision.confirm() ? decision.photo() : null;
+        if (photo != null && !photo.isBlank()) FaceRequestService.decodePhoto(photo);
+        return renew(open, ev, "PORTAL", null, null, in.deviceId(), note, photo);
+    }
+
+    @Transactional
+    public M.Session renew(M.Session open, Eval ev, String source, Long kioskId, Double faceDistance, Long deviceId, String note, String photo) {
+        savePhoto(endSession(open, ev, note).id(), "OUT", photo);
+        M.Session s = startSession(open.employeeId(), ev, source, kioskId, faceDistance, deviceId, note);
+        savePhoto(s.id(), "IN", photo);
+        return s;
+    }
+
+    /**
+     * HR approved a photo check-in made at {@code at} because the face did not match. If the person was punching again in time,
+     * their previous punch ends there and is not held against them.
+     */
+    void repunchApproved(long employeeId, LocalDateTime at, long hrId) {
+        LocalDate d = at.toLocalDate();
+        M.Session s = openSession(employeeId, d);
+        if (s == null) s = lastExpired(employeeId, d);
+        if (s == null || !at.isAfter(s.clockIn()) || !canRepunchAt(s, at)) return;
+        int extraBreak = s.breakStarted() == null ? 0 : (int) Math.max(0, Duration.between(s.breakStarted(), at).toMinutes());
+        db.sql("UPDATE attendance_sessions SET clock_out = ?, break_started = NULL, break_minutes = break_minutes + ?, expired = FALSE WHERE id = ?")
+                .param(at).param(extraBreak).param(s.id()).update();
+        // Only the missed re-punch kept it waiting: that is now answered. Any other failed check still needs HR.
+        if (s.expired() && noRepunch(s.clockOut()).equals(s.flagReason())) {
+            db.sql("UPDATE attendance_sessions SET approval_status = 'APPROVED', flagged = FALSE, verified = TRUE, flag_reason = NULL, approved_by = ?, approved_at = ? WHERE id = ?")
+                    .param(hrId).param(now()).param(s.id()).update();
+        }
+        recompute(employeeId, d);
+    }
+
     /**
      * Serialises everything that reads and then changes one employee's sessions. Call it first inside a transaction:
      * the row lock is held until commit, so two simultaneous punches for the same person run one after the other and the
@@ -132,6 +271,7 @@ public class TimeService {
      */
     public void lockEmployee(long employeeId) {
         db.sql("SELECT id FROM employees WHERE id = ? FOR UPDATE").param(employeeId).query(Long.class).optional();
+        closeOverdue(employeeId);
     }
 
     @Transactional
@@ -195,12 +335,12 @@ public class TimeService {
         db.sql("""
                 INSERT INTO attendance_sessions (employee_id, work_date, clock_in, source, verification_method, verified, flagged,
                   flag_reason, latitude, longitude, accuracy_meters, distance_meters, office_location_id, device_id, device_verified,
-                  kiosk_id, face_distance, approval_status, employee_note)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""")
+                  kiosk_id, face_distance, approval_status, employee_note, expires_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""")
                 .param(employeeId).param(t.toLocalDate()).param(t).param(source).param(ev.method()).param(!ev.flagged())
                 .param(ev.flagged()).param(ev.reason()).param(ev.lat()).param(ev.lng()).param(ev.accuracy())
                 .param(ev.distance()).param(ev.locationId()).param(deviceId).param(ev.deviceVerified())
-                .param(kioskId).param(faceDistance).param(status).param(note).update(kh, "id");
+                .param(kioskId).param(faceDistance).param(status).param(note).param(expiryFor(t)).update(kh, "id");
         long id = kh.getKey().longValue();
         recompute(employeeId, t.toLocalDate());
         return session(id);
@@ -250,6 +390,8 @@ public class TimeService {
     private M.Session requireOpen(long employeeId) {
         M.Session s = openSession(employeeId);
         if (s == null) {
+            M.Session ended = lastExpired(employeeId, now().toLocalDate());
+            if (ended != null) throw ApiException.conflict(expiredMessage(ended));
             if (openSession(employeeId, now().toLocalDate().minusDays(1)) != null) {
                 throw ApiException.conflict("A previous day's session is still open. Ask HR to set the check-out time.");
             }
@@ -265,7 +407,7 @@ public class TimeService {
     public void recompute(long employeeId, LocalDate date) {
         List<M.Session> all = sessionsFor(employeeId, date, date);
         int total = 0, breaks = 0;
-        LocalDateTime first = null, last = null;
+        LocalDateTime first = null, last = null, paidUntil = null;
         boolean anyOpen = false;
         for (M.Session s : all) {
             if ("REJECTED".equals(s.approvalStatus())) continue;
@@ -274,7 +416,10 @@ public class TimeService {
             if (s.clockOut() == null) { anyOpen = true; continue; }
             if (last == null || s.clockOut().isAfter(last)) last = s.clockOut();
             if ("APPROVED".equals(s.approvalStatus())) {
-                total += (int) Math.max(0, Duration.between(s.clockIn(), s.clockOut()).toMinutes() - s.breakMinutes());
+                // Sessions come in clock-in order. Time covered by an earlier one is not paid twice.
+                LocalDateTime start = paidUntil != null && paidUntil.isAfter(s.clockIn()) ? paidUntil : s.clockIn();
+                total += (int) Math.max(0, Duration.between(start, s.clockOut()).toMinutes() - s.breakMinutes());
+                if (paidUntil == null || s.clockOut().isAfter(paidUntil)) paidUntil = s.clockOut();
             }
         }
         int ot = Math.max(0, total - settings.get().standardDailyHours() * 60);
@@ -339,6 +484,14 @@ public class TimeService {
     public M.Session applyToSession(long sessionId, LocalDateTime in, LocalDateTime out, long hrId) {
         validate(in, out);
         M.Session s = session(sessionId);
+        lockEmployee(s.employeeId());
+        // FOR UPDATE reads what is saved now, including a punch made while this waited for the lock.
+        db.sql("SELECT " + SESSION_COLS + " FROM attendance_sessions WHERE employee_id = ? AND id <> ? AND approval_status <> 'REJECTED' "
+                        + "AND clock_in < ? AND (clock_out IS NULL OR clock_out > ?) ORDER BY clock_in FOR UPDATE")
+                .param(s.employeeId()).param(sessionId).param(out).param(in).query(M.Session.class).list().stream().findFirst().ifPresent(o -> {
+                    throw ApiException.conflict("Those times overlap another punch (" + hhmm(o.clockIn()) + (o.clockOut() == null ? ", still open" : " to " + hhmm(o.clockOut()))
+                            + "). Change or reject that one first.");
+                });
         write(sessionId, in, out, hrId);
         recompute(s.employeeId(), s.workDate());
         recompute(s.employeeId(), in.toLocalDate());
@@ -411,8 +564,9 @@ public class TimeService {
             if (first.clockOut() != null && !in.isBefore(first.clockOut())) throw ApiException.bad("Check-in must be before check-out");
             return first;
         }
-        M.Session open = live.stream().filter(s -> s.clockOut() == null).findFirst()
-                .orElseThrow(() -> ApiException.bad("There is no open check-in on that day"));
+        // A punch that ran out counts as open here: the person forgot to punch again and says when they really left.
+        M.Session open = live.stream().filter(s -> s.clockOut() == null).findFirst().orElseGet(() -> lastExpired(employeeId, date));
+        if (open == null) throw ApiException.bad("There is no open check-in on that day");
         if (!out.isAfter(open.clockIn())) throw ApiException.bad("Check-out must be after check-in");
         return open;
     }
@@ -429,9 +583,9 @@ public class TimeService {
         if (s == null) {
             db.sql("""
                     INSERT INTO attendance_sessions (employee_id, work_date, clock_in, source, verification_method, verified,
-                      flagged, approval_status, approved_by, approved_at)
-                    VALUES (?,?,?,'MANUAL','HR',TRUE,FALSE,'APPROVED',?,?)""")
-                    .param(employeeId).param(date).param(in).param(hrId).param(now()).update();
+                      flagged, approval_status, approved_by, approved_at, expires_at)
+                    VALUES (?,?,?,'MANUAL','HR',TRUE,FALSE,'APPROVED',?,?,?)""")
+                    .param(employeeId).param(date).param(in).param(hrId).param(now()).param(expiryFor(in)).update();
         } else if (in != null) {
             // Keeps a break in progress: only the start of the session moves.
             db.sql("UPDATE attendance_sessions SET clock_in = ?, approval_status = 'APPROVED', approved_by = ?, approved_at = ?, flagged = FALSE, verified = TRUE WHERE id = ?")
@@ -453,16 +607,21 @@ public class TimeService {
 
     // ---------- scheduled checks ----------
 
+    /** Added to an approved session that was never checked out; it then waits for HR again. */
+    static final String NO_CHECK_OUT = "No check-out";
+
     /** Open sessions on past days are not paid: flag them for HR. Returns number flagged. */
     @Transactional
     public int flagMissedCheckouts() {
         LocalDate today = now().toLocalDate();
         LocalDate from = today.minusDays(31);
-        List<M.Session> stale = db.sql("SELECT " + SESSION_COLS + " FROM attendance_sessions WHERE clock_out IS NULL AND work_date < ? AND work_date >= ? AND approval_status = 'APPROVED'")
-                .param(today).param(from).query(M.Session.class).list();
+        List<M.Session> stale = db.sql("SELECT " + SESSION_COLS + " FROM attendance_sessions WHERE clock_out IS NULL AND work_date < ? AND work_date >= ? AND approval_status = 'APPROVED' "
+                // A punch with a limit that runs past midnight is closed when it runs out.
+                + "AND (expires_at IS NULL OR expires_at < ?)")
+                .param(today).param(from).param(now().minusHours(2)).query(M.Session.class).list();
         for (M.Session s : stale) {
             db.sql("UPDATE attendance_sessions SET approval_status = 'PENDING', flagged = TRUE, verified = FALSE, flag_reason = ? WHERE id = ?")
-                    .param(join(s.flagReason(), "No check-out")).param(s.id()).update();
+                    .param(join(s.flagReason(), NO_CHECK_OUT)).param(s.id()).update();
         }
         return stale.size();
     }

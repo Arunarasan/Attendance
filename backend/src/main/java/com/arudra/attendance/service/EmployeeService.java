@@ -22,9 +22,9 @@ public class EmployeeService {
 
     public record Input(String employeeCode, String name, String email, String phone, String password, String role,
                         BigDecimal hourlyRate, BigDecimal baseSalary, String attendanceMethod, String deviceBindingMode,
-                        Boolean active) {}
+                        Boolean active, LocalDate joinedOn) {}
 
-    private static final String VIEW = "SELECT id, employee_code, name, email, phone, role, active, hourly_rate, base_salary, attendance_method, device_binding_mode, must_change_password FROM employees";
+    private static final String VIEW = "SELECT id, employee_code, name, email, phone, role, active, hourly_rate, base_salary, attendance_method, device_binding_mode, must_change_password, joined_on FROM employees";
 
     private final JdbcClient db;
     private final PasswordEncoder encoder;
@@ -46,7 +46,7 @@ public class EmployeeService {
                        EXISTS (SELECT 1 FROM employee_face_templates f WHERE f.employee_id = e.id) AS face_enrolled,
                        EXISTS (SELECT 1 FROM app_tokens t WHERE t.employee_id = e.id AND t.revoked_at IS NULL) AS app_paired,
                        EXISTS (SELECT 1 FROM user_devices d WHERE d.employee_id = e.id AND d.status = 'APPROVED') AS phone_approved,
-                       e.require_location, e.require_wifi, e.allow_kiosk
+                       e.require_location, e.require_wifi, e.allow_kiosk, e.joined_on
                 FROM employees e ORDER BY e.name""").query(M.EmpRow.class).list();
     }
 
@@ -77,6 +77,18 @@ public class EmployeeService {
         if (digits(phone).length() < 7) return null;
         return db.sql("SELECT id, employee_code, name, email, phone, password_hash, role, active, hourly_rate, base_salary, attendance_method, device_binding_mode FROM employees")
                 .query(M.Emp.class).list().stream().filter(e -> samePhone(e.phone(), phone)).findFirst().orElse(null);
+    }
+
+    /**
+     * What failed sign-ins are counted against: the person, however their ID or phone number was typed. Otherwise every new
+     * spelling of the same number would get a fresh set of attempts.
+     */
+    public String attemptKey(String identifier) {
+        M.Emp e = byCode(identifier);
+        if (e == null) e = byPhone(identifier);
+        if (e != null) return "emp:" + e.id();
+        String d = digits(identifier);
+        return d.length() >= 7 ? "phone:" + d.substring(Math.max(0, d.length() - 10)) : identifier == null ? "" : identifier.trim();
     }
 
     /** Digits only, so "+91 98765-43210" and "9876543210" compare alike. */
@@ -122,11 +134,11 @@ public class EmployeeService {
         if (in.deviceBindingMode() != null) check(in.deviceBindingMode(), MODES, "deviceBindingMode");
         try {
             var kh = new GeneratedKeyHolder();
-            db.sql("INSERT INTO employees (employee_code, name, email, phone, password_hash, role, hourly_rate, base_salary, attendance_method, device_binding_mode) VALUES (?,?,?,?,?,?,?,?,?,?)")
+            db.sql("INSERT INTO employees (employee_code, name, email, phone, password_hash, role, hourly_rate, base_salary, attendance_method, device_binding_mode, joined_on) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
                     .param(in.employeeCode().trim()).param(in.name().trim()).param(in.email().trim().toLowerCase()).param(digits(in.phone()))
                     .param(encoder.encode(in.password())).param(role)
                     .param(in.hourlyRate() == null ? BigDecimal.ZERO : in.hourlyRate())
-                    .param(in.baseSalary() == null ? BigDecimal.ZERO : in.baseSalary()).param(method).param(in.deviceBindingMode())
+                    .param(in.baseSalary() == null ? BigDecimal.ZERO : in.baseSalary()).param(method).param(in.deviceBindingMode()).param(in.joinedOn())
                     .update(kh, "id");
             return get(kh.getKey().longValue());
         } catch (org.springframework.dao.DuplicateKeyException e) {
@@ -188,13 +200,13 @@ public class EmployeeService {
             email = in.email().trim().toLowerCase();
         }
         try {
-            db.sql("UPDATE employees SET employee_code = ?, email = ?, name = ?, phone = ?, role = ?, hourly_rate = ?, base_salary = ?, attendance_method = ?, device_binding_mode = ?, active = ? WHERE id = ?")
+            db.sql("UPDATE employees SET employee_code = ?, email = ?, name = ?, phone = ?, role = ?, hourly_rate = ?, base_salary = ?, attendance_method = ?, device_binding_mode = ?, active = ?, joined_on = COALESCE(?, joined_on) WHERE id = ?")
                     .param(code).param(email)
                     .param(in.name() == null ? cur.name() : in.name().trim()).param(phone)
                     .param(role).param(in.hourlyRate() == null ? cur.hourlyRate() : in.hourlyRate())
                     .param(in.baseSalary() == null ? cur.baseSalary() : in.baseSalary()).param(method)
                     .param(in.deviceBindingMode() == null ? cur.deviceBindingMode() : in.deviceBindingMode())
-                    .param(in.active() == null ? cur.active() : in.active()).param(id).update();
+                    .param(in.active() == null ? cur.active() : in.active()).param(in.joinedOn()).param(id).update();
         } catch (org.springframework.dao.DuplicateKeyException e) {
             throw ApiException.conflict("Employee code or email already exists");
         }
@@ -233,6 +245,8 @@ public class EmployeeService {
         maxLength(in.name(), 120, "Name");
         maxLength(in.email(), 160, "Email");
         if (in.phone() != null && digits(in.phone()).length() > 32) throw ApiException.bad("Phone number is too long");
+        if (in.joinedOn() != null && (in.joinedOn().getYear() < 1950 || in.joinedOn().isAfter(LocalDate.now().plusYears(1))))
+            throw ApiException.bad("Check the joining date");
         money(in.hourlyRate(), MAX_HOURLY_RATE, "Hourly rate");
         money(in.baseSalary(), MAX_BASE_SALARY, "Base salary");
     }
